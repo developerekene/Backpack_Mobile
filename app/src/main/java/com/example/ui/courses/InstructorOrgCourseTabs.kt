@@ -182,7 +182,7 @@ private fun InstructorAssessmentAccordionCard(
                 ) {
                     Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Preview (Read-Only)", fontSize = 11.sp)
+                    Text("Preview", fontSize = 11.sp)
                 }
                 OutlinedButton(
                     onClick = { expandedSubs = !expandedSubs },
@@ -221,7 +221,7 @@ private fun InstructorAssessmentAccordionCard(
     }
 
     if (showPreview) {
-        AssessmentReadOnlyPreviewDialog(
+        AssessmentPreviewDialog(
             assessment = assessment,
             onDismiss = { showPreview = false },
             onOpenAttachment = onOpenAttachment
@@ -230,7 +230,7 @@ private fun InstructorAssessmentAccordionCard(
 }
 
 @Composable
-private fun AssessmentReadOnlyPreviewDialog(
+private fun AssessmentPreviewDialog(
     assessment: Assessment,
     onDismiss: () -> Unit,
     onOpenAttachment: (String, String?) -> Unit

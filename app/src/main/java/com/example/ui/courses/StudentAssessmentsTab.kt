@@ -114,7 +114,7 @@ fun LazyListScope.studentAssessmentsTab(
                 Icon(Icons.Default.Info, contentDescription = null, tint = BackpackPrimaryBlue)
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = "Assignments, classwork & projects can be submitted here. Quizzes, tests & exams are read-only on mobile and must be taken on Backpack Web.",
+                    text = "Assignments, classwork & projects can be submitted here. Quizzes, tests & exams can be taken on Backpack Web.",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -370,7 +370,7 @@ private fun StudentAssessmentCard(
                 }
             }
 
-            // Submit / Read-Only Web Portal Action Button
+            // Submit / Web Action Button
             if (canSubmit) {
                 Button(
                     onClick = { showSubmitModal = true },
@@ -392,7 +392,7 @@ private fun StudentAssessmentCard(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (assessment.questions.isNotEmpty()) {
                         Text(
-                            text = "${assessment.questions.size} structured questions • View-only on mobile",
+                            text = "${assessment.questions.size} structured questions • Take on Backpack Web",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

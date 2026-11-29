@@ -176,33 +176,6 @@ fun ProfileAlertsScreen(
             }
         }
 
-        // Read-Only Notice + Web Edit Button
-        item {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Profile is read-only on mobile.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = { openUrl("https://backpack-edu.com/profile") }) {
-                        Text("Edit on Web", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                    }
-                }
-            }
-        }
-
         // Headline & Bio (only when populated in Firestore)
         if (!userProfile?.bio.isNullOrBlank() || !userProfile?.headline.isNullOrBlank()) {
             item {
@@ -232,7 +205,7 @@ fun ProfileAlertsScreen(
         // Account Details Card
         item {
             Text(
-                text = "Account Details (Read-Only)",
+                text = "Account Details",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
         }
@@ -274,7 +247,7 @@ fun ProfileAlertsScreen(
             }
         }
 
-        // Organization & Institutional Details (Read-Only)
+        // Organization & Institutional Details
         val hasOrgFields = !userProfile?.orgType.isNullOrBlank() ||
             !userProfile?.accreditationStatus.isNullOrBlank() ||
             !userProfile?.accreditingBody.isNullOrBlank() ||
@@ -290,7 +263,7 @@ fun ProfileAlertsScreen(
         if (hasOrgFields) {
             item {
                 Text(
-                    text = "Institution & Compliance Details (Read-Only)",
+                    text = "Institution & Compliance Details",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
             }
@@ -381,7 +354,7 @@ fun ProfileAlertsScreen(
             }
         }
 
-        // Special Needs & Accommodations (Read-Only)
+        // Special Needs & Accommodations
         userProfile?.accommodations?.let { acc ->
             item {
                 Text(

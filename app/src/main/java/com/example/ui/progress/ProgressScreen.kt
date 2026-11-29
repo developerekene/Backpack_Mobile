@@ -122,7 +122,7 @@ fun ProgressScreen(
                         Icon(Icons.Default.Analytics, contentDescription = null, tint = Color.White)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Academic Transcript & Analytics (Read-Only)",
+                            text = "Academic Transcript & Analytics",
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp

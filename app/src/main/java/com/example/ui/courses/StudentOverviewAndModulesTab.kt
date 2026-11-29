@@ -94,7 +94,7 @@ fun LazyListScope.studentOverviewTab(
                     )
                 }
 
-                Text("Course Overview (Read-Only)", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("Course Overview", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 if (course.description.isNotBlank()) {
                     Text(
                         text = course.description,
@@ -230,7 +230,7 @@ fun LazyListScope.studentModulesTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Curriculum Progress (Read-Only)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("Curriculum Progress", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Text(
                         text = "${pct.roundToInt()}%",
                         fontWeight = FontWeight.ExtraBold,
@@ -263,7 +263,7 @@ fun LazyListScope.studentModulesTab(
         }
     } else {
         items(course.modules, key = { it.id }) { module ->
-            ModuleReadOnlyCard(
+            ModuleCard(
                 module = module,
                 isModuleCompleted = module.id in completedModIds,
                 completedItemIds = completedItemIds,
@@ -275,7 +275,7 @@ fun LazyListScope.studentModulesTab(
 }
 
 @Composable
-private fun ModuleReadOnlyCard(
+private fun ModuleCard(
     module: CourseModule,
     isModuleCompleted: Boolean,
     completedItemIds: Set<String>,

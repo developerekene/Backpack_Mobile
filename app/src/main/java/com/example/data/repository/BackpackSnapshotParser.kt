@@ -192,9 +192,14 @@ object BackpackSnapshotParser {
             accreditingBody = pInfo?.strOrNull("accreditingBody"),
             accreditationStatus = pInfo?.strOrNull("accreditationStatus"),
             accreditationDocUrl = pInfo?.strOrNull("accreditationDocUrl"),
-            motto = pInfo?.strOrNull("motto"),
-            phone = pInfo?.strOrNull("phone"),
-            website = pInfo?.strOrNull("website"),
+            motto = pInfo?.strOrNull("motto") ?: userMap.strOrNull("motto"),
+            phone = pInfo?.strOrNull("phone")
+                ?: pInfo?.strOrNull("phoneNumber")
+                ?: userMap.strOrNull("phone")
+                ?: userMap.strOrNull("phoneNumber")
+                ?: doc?.getString("phone")
+                ?: doc?.getString("phoneNumber"),
+            website = pInfo?.strOrNull("website") ?: userMap.strOrNull("website"),
             plan = pInfo?.strOrNull("plan") ?: userMap.strOrNull("plan"),
             paystackSubaccount = parsePaystackSubaccount(pInfo?.get("paystackSubaccount") ?: userMap["paystackSubaccount"]),
             kycVerified = pInfo?.bool("kycVerified", false) ?: false,

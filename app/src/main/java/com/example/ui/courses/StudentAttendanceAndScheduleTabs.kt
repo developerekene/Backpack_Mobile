@@ -450,7 +450,7 @@ fun LazyListScope.studentScheduleAndCertTab(
     item {
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Certificate Status (Read-Only)",
+            text = "Certificate Status",
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
         )
     }

@@ -1,7 +1,5 @@
 package com.example.ui.home
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,7 +12,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,7 +42,6 @@ fun OrganisationDashboardView(
     events: List<ScheduleEvent>,
     onOpenCourse: (CourseItem) -> Unit
 ) {
-    val context = LocalContext.current
     val uid = userProfile?.userId.orEmpty()
     val myOrg = organizations.firstOrNull {
         it.id == uid || it.ownerId == uid || it.id == "org_$uid" || it.id == userProfile?.orgId
@@ -104,7 +100,7 @@ fun OrganisationDashboardView(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Institution Banner
+        // Welcome & Institution Banner
         item {
             Card(
                 modifier = Modifier
@@ -113,26 +109,63 @@ fun OrganisationDashboardView(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = BackpackPrimaryBlue)
             ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val fullName = userProfile?.name?.ifBlank { null }
+                        ?: userProfile?.displayName?.ifBlank { null }
+                        ?: myOrg?.name?.ifBlank { null }
+                        ?: userProfile?.institutionName?.ifBlank { null }
+                        ?: "Organization Dashboard"
+                    val descriptionText = userProfile?.bio?.ifBlank { null }
+                        ?: userProfile?.description?.ifBlank { null }
+                        ?: myOrg?.description?.ifBlank { null }
+                        ?: userProfile?.headline?.ifBlank { null }
+                        ?: myOrg?.motto?.ifBlank { null }
+                        ?: userProfile?.motto?.ifBlank { null }
+                    val contactLine = listOfNotNull(
+                        userProfile?.email?.ifBlank { null },
+                        userProfile?.phone?.ifBlank { null } ?: myOrg?.phone?.ifBlank { null }
+                    ).joinToString(" - ")
+                    val orgSubtitle = listOfNotNull(
+                        myOrg?.name?.ifBlank { null }?.takeIf { !it.equals(fullName, ignoreCase = true) },
+                        myOrg?.orgType?.replaceFirstChar { it.uppercase() } ?: userProfile?.orgType?.replaceFirstChar { it.uppercase() },
+                        myOrg?.location?.ifBlank { null } ?: userProfile?.location?.ifBlank { null }
+                    ).joinToString(" • ")
+
                     Text(
-                        text = myOrg?.name?.ifBlank { null }
-                            ?: userProfile?.institutionName?.ifBlank { null }
-                            ?: userProfile?.displayName?.ifBlank { null }
-                            ?: "Organization Dashboard",
+                        text = "Welcome,",
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = fullName,
                         color = Color.White,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
-                    val subtitle = listOfNotNull(
-                        myOrg?.orgType?.replaceFirstChar { it.uppercase() } ?: userProfile?.orgType?.replaceFirstChar { it.uppercase() },
-                        myOrg?.location?.ifBlank { null } ?: userProfile?.location?.ifBlank { null },
-                        myOrg?.motto?.ifBlank { null } ?: userProfile?.motto?.ifBlank { null }
-                    ).joinToString(" • ")
-                    if (subtitle.isNotBlank()) {
-                        Text(subtitle, color = Color.White.copy(alpha = 0.88f), fontSize = 12.sp)
+                    descriptionText?.let { desc ->
+                        Text(
+                            text = desc,
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (contactLine.isNotBlank()) {
+                        Text(
+                            text = contactLine,
+                            color = Color.White.copy(alpha = 0.84f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (orgSubtitle.isNotBlank()) {
+                        Text(orgSubtitle, color = Color.White.copy(alpha = 0.78f), fontSize = 11.sp)
                     }
                     Row(
-                        modifier = Modifier.padding(top = 4.dp),
+                        modifier = Modifier.padding(top = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         StatusPillBadge(
@@ -157,22 +190,10 @@ fun OrganisationDashboardView(
             }
         }
 
-        // Read-Only Web Portal Sync Notice
-        item {
-            ReadOnlyDashboardNotice(
-                subtitle = "Institution KPIs, courses & settings are read-only on mobile. Use Reviews or Courses for Discussions, Roll Call, Application Review & Grading.",
-                onOpenWeb = {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://backpack-edu.com/dashboard")))
-                    }
-                }
-            )
-        }
-
         // 4 KPI Cards (Web AnalyticsOverview.tsx parity)
         item {
             Text(
-                text = "Analytics Overview (Read-Only)",
+                text = "Analytics Overview",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -222,7 +243,7 @@ fun OrganisationDashboardView(
             }
         }
 
-        // Attendance & Engagement Command Center (Read-Only Summary)
+        // Attendance & Engagement Command Center
         item {
             AttendanceSummaryCard(
                 totalSessions = attendanceRecords.size,
@@ -234,7 +255,7 @@ fun OrganisationDashboardView(
             )
         }
 
-        // Admissions & Donations Overview (Read-Only)
+        // Admissions & Donations Overview
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -300,7 +321,7 @@ fun OrganisationDashboardView(
             }
         }
 
-        // Schedule Events Section (Read-Only for Org)
+        // Schedule Events Section
         item {
             Text(
                 text = "Schedule Events (${events.size})",
@@ -335,7 +356,6 @@ fun InstructorDashboardView(
     onCheckIn: (ScheduleEvent) -> Unit,
     onOpenCourse: (CourseItem) -> Unit
 ) {
-    val context = LocalContext.current
     var showOrgsDialog by remember { mutableStateOf(false) }
 
     val courseMap = courses.associateBy { it.id }
@@ -384,20 +404,52 @@ fun InstructorDashboardView(
                 colors = CardDefaults.cardColors(containerColor = BackpackPrimaryBlue)
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val fullName = userProfile?.name?.ifBlank { null }
+                        ?: userProfile?.displayName?.ifBlank { null }
+                        ?: "Faculty Instructor"
+                    val descriptionText = userProfile?.bio?.ifBlank { null }
+                        ?: userProfile?.description?.ifBlank { null }
+                        ?: userProfile?.headline?.ifBlank { null }
+                    val contactLine = listOfNotNull(
+                        userProfile?.email?.ifBlank { null },
+                        userProfile?.phone?.ifBlank { null }
+                    ).joinToString(" - ")
+
                     Text(
-                        text = userProfile?.displayName?.ifBlank { null } ?: "Faculty Instructor",
+                        text = "Welcome,",
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = fullName,
                         color = Color.White,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
-                    userProfile?.headline?.ifBlank { null }?.let {
-                        Text(it, color = Color.White.copy(alpha = 0.88f), fontSize = 12.sp)
+                    descriptionText?.let { desc ->
+                        Text(
+                            text = desc,
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (contactLine.isNotBlank()) {
+                        Text(
+                            text = contactLine,
+                            color = Color.White.copy(alpha = 0.84f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     if (linkedOrgs.isNotEmpty()) {
                         Text(
                             text = linkedOrgs.joinToString(" • ") { it.name },
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 12.sp
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.sp
                         )
                     }
                     Row(
@@ -414,19 +466,8 @@ fun InstructorDashboardView(
         }
 
         item {
-            ReadOnlyDashboardNotice(
-                subtitle = "Overview & analytics are read-only. Use Courses or Reviews for Discussions, Roll Call, Self Check-In, Application Review & Grading.",
-                onOpenWeb = {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://backpack-edu.com/dashboard")))
-                    }
-                }
-            )
-        }
-
-        item {
             Text(
-                text = "Faculty Overview (Read-Only)",
+                text = "Faculty Overview",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -579,38 +620,6 @@ private fun StatusPillBadge(text: String, containerColor: Color, textColor: Colo
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
-    }
-}
-
-@Composable
-private fun ReadOnlyDashboardNotice(subtitle: String, onOpenWeb: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = subtitle,
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedButton(
-                onClick = onOpenWeb,
-                modifier = Modifier.heightIn(min = 48.dp),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text("Web", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.width(3.dp))
-                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(13.dp))
-            }
-        }
     }
 }
 

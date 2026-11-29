@@ -159,7 +159,7 @@ fun SubmissionsReviewScreen(
                         item {
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Organization Staff Join Requests (Read-Only • ${orgJoinRequests.size})",
+                                text = "Organization Staff Join Requests (${orgJoinRequests.size})",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                             )
                         }

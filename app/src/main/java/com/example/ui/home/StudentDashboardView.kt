@@ -127,24 +127,45 @@ fun StudentDashboardView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            val fullName = userProfile?.name.orEmpty()
+                                .ifBlank { userProfile?.displayName.orEmpty().ifBlank { "Student" } }
+                            val descriptionText = userProfile?.bio?.ifBlank { null }
+                                ?: userProfile?.description?.ifBlank { null }
+                                ?: userProfile?.headline?.ifBlank { null }
+                            val contactLine = listOfNotNull(
+                                userProfile?.email?.ifBlank { null },
+                                userProfile?.phone?.ifBlank { null }
+                            ).joinToString(" - ")
+
                             Text(
-                                text = "Student Dashboard",
+                                text = "Welcome,",
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = fullName,
                                 color = Color.White,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
-                            Text(
-                                text = userProfile?.name.orEmpty()
-                                    .ifBlank { userProfile?.displayName.orEmpty().ifBlank { "Student" } },
-                                color = Color.White.copy(alpha = 0.95f),
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            userProfile?.headline?.ifBlank { null }?.let { headline ->
+                            descriptionText?.let { desc ->
                                 Text(
-                                    text = headline,
-                                    color = Color.White.copy(alpha = 0.8f),
+                                    text = desc,
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (contactLine.isNotBlank()) {
+                                Text(
+                                    text = contactLine,
+                                    color = Color.White.copy(alpha = 0.84f),
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -412,11 +433,11 @@ fun StudentDashboardView(
             }
         }
 
-        // Read-Only Invitations & Course Applications
+        // Invitations & Course Applications
         if (pendingInvites.isNotEmpty() || nonEnrolledApplications.isNotEmpty()) {
             item {
                 Text(
-                    text = "Applications & Invitations (Read-Only)",
+                    text = "Applications & Invitations",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
             }
