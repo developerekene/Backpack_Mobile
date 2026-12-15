@@ -9,6 +9,7 @@ import com.example.data.model.*
 import com.example.data.repository.BackpackRepository
 import com.example.data.repository.BackpackSnapshotData
 import com.example.data.repository.BackpackSnapshotParser
+import com.example.data.repository.EventsRepository
 import com.example.util.FileUploadUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,7 @@ import kotlinx.coroutines.launch
 class CoursesViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = BackpackRepository(application)
+    private val eventsRepository = EventsRepository(application)
     private var latestSnapshot = BackpackSnapshotData()
     private val ensuredDefaultChannelCourses = mutableSetOf<String>()
 
@@ -30,14 +32,29 @@ class CoursesViewModel(application: Application) : AndroidViewModel(application)
     private val _courses = MutableStateFlow<List<CourseItem>>(emptyList())
     val courses: StateFlow<List<CourseItem>> = _courses
 
+    private val _associatedCourses = MutableStateFlow<List<AssociatedCourseItem>>(emptyList())
+    val associatedCourses: StateFlow<List<AssociatedCourseItem>> = _associatedCourses
+
     private val _organizations = MutableStateFlow<List<Organization>>(emptyList())
     val organizations: StateFlow<List<Organization>> = _organizations
 
     private val _selectedCourse = MutableStateFlow<CourseItem?>(null)
     val selectedCourse: StateFlow<CourseItem?> = _selectedCourse
 
+    private val _selectedCourseAccess = MutableStateFlow(CourseAccessEvaluation())
+    val selectedCourseAccess: StateFlow<CourseAccessEvaluation> = _selectedCourseAccess
+
+    private val _requestedTabLabel = MutableStateFlow<String?>(null)
+    val requestedTabLabel: StateFlow<String?> = _requestedTabLabel
+
     private val _userProgress = MutableStateFlow<UserProgress?>(null)
     val userProgress: StateFlow<UserProgress?> = _userProgress
+
+    private val _allUserProgressByCourse = MutableStateFlow<Map<String, UserProgress>>(emptyMap())
+    val allUserProgressByCourse: StateFlow<Map<String, UserProgress>> = _allUserProgressByCourse
+
+    private val _allScheduleEvents = MutableStateFlow<List<ScheduleEvent>>(emptyList())
+    val allScheduleEvents: StateFlow<List<ScheduleEvent>> = _allScheduleEvents
 
     private val _lessons = MutableStateFlow<List<LessonNote>>(emptyList())
     val lessons: StateFlow<List<LessonNote>> = _lessons
@@ -142,16 +159,47 @@ class CoursesViewModel(application: Application) : AndroidViewModel(application)
         val role = profile.userRole
 
         _organizations.value = snap.organizations
-        val roleCourses = BackpackSnapshotParser.filterCoursesForRole(snap, profile, uid)
+        val associated = BackpackSnapshotParser.buildAssociatedCoursesForRole(snap, profile, uid)
+        _associatedCourses.value = associated
+        val roleCourses = associated
+            .filter {
+                it.relationship == CourseRelationship.ENROLLED ||
+                    it.relationship == CourseRelationship.TEACHING ||
+                    it.relationship == CourseRelationship.MANAGING
+            }
+            .map { it.course }
         _courses.value = roleCourses
+        _allUserProgressByCourse.value = snap.userProgressList
+            .filter { it.userId == uid }
+            .associateBy { it.courseId }
+        _allScheduleEvents.value = snap.scheduleEvents
 
         val currentSelId = _selectedCourse.value?.id
-        val nextCourse = roleCourses.firstOrNull { it.id == currentSelId } ?: roleCourses.firstOrNull()
-        _selectedCourse.value = nextCourse
-
-        if (nextCourse != null) {
-            bindCourseScopedData(nextCourse, snap, uid, role)
+        val candidateCourse = if (!currentSelId.isNullOrBlank()) {
+            roleCourses.firstOrNull { it.id == currentSelId }
         } else {
+            null
+        }
+        if (candidateCourse != null) {
+            val access = EventScheduleHelpers.evaluateCourseAccess(
+                course = candidateCourse,
+                profile = profile,
+                organizations = snap.organizations,
+                orgMembers = snap.orgMembers,
+                enrollmentRequests = snap.enrollmentRequests
+            )
+            if (access.hasClassroomAccess) {
+                _selectedCourse.value = candidateCourse
+                _selectedCourseAccess.value = access
+                bindCourseScopedData(candidateCourse, snap, uid, access)
+            } else {
+                _selectedCourse.value = null
+                _selectedCourseAccess.value = CourseAccessEvaluation()
+                clearCourseScopedData()
+            }
+        } else {
+            _selectedCourse.value = null
+            _selectedCourseAccess.value = CourseAccessEvaluation()
             clearCourseScopedData()
         }
     }
@@ -160,13 +208,13 @@ class CoursesViewModel(application: Application) : AndroidViewModel(application)
         course: CourseItem,
         snap: BackpackSnapshotData,
         uid: String,
-        role: UserRole
+        access: CourseAccessEvaluation
     ) {
         _userProgress.value = snap.userProgressList.firstOrNull { it.userId == uid && it.courseId == course.id }
         _lessons.value = course.modules.flatMap { it.items }
         _materials.value = snap.materials.filter { it.courseId == course.id }
         _assessments.value = snap.assessments.filter { it.courseId == course.id }
-        _submissions.value = if (role == UserRole.STUDENT) {
+        _submissions.value = if (access.isClassroomStudent) {
             snap.submissions.filter { it.courseId == course.id && it.userId == uid }
         } else {
             snap.submissions.filter { it.courseId == course.id }
@@ -223,15 +271,56 @@ class CoursesViewModel(application: Application) : AndroidViewModel(application)
         _scheduleEvents.value = emptyList()
     }
 
-    fun selectCourse(course: CourseItem) {
+    fun evaluateAccessFor(course: CourseItem): CourseAccessEvaluation {
+        val uid = repository.currentUserId()
+        val profile = _userProfile.value ?: UserProfile(
+            userId = uid,
+            email = repository.currentUserEmail(),
+            name = repository.currentUserDisplayName()
+        )
+        return EventScheduleHelpers.evaluateCourseAccess(
+            course = course,
+            profile = profile,
+            organizations = latestSnapshot.organizations,
+            orgMembers = latestSnapshot.orgMembers,
+            enrollmentRequests = latestSnapshot.enrollmentRequests
+        )
+    }
+
+    fun selectCourse(course: CourseItem, initialTabLabel: String? = null) {
+        val access = evaluateAccessFor(course)
+        if (!access.hasClassroomAccess) {
+            _actionFeedback.value = when (access.relationship) {
+                CourseRelationship.PENDING_APPROVAL -> "Your enrollment is still pending approval."
+                CourseRelationship.PAYMENT_DUE -> "Complete tuition payment on the Backpack Web Portal to enter this classroom."
+                CourseRelationship.INVITED -> "Accept your invitation on the Backpack Web Portal to enter this classroom."
+                else -> "You do not have classroom access to this course."
+            }
+            return
+        }
         _selectedCourse.value = course
+        _selectedCourseAccess.value = access
+        _requestedTabLabel.value = initialTabLabel
         _activeVideoUrl.value = null
         _activePdfName.value = null
         _activePdfUrl.value = null
         _activeChannelId.value = null
         val uid = repository.currentUserId()
-        val role = _userProfile.value?.userRole ?: UserRole.STUDENT
-        bindCourseScopedData(course, latestSnapshot, uid, role)
+        bindCourseScopedData(course, latestSnapshot, uid, access)
+    }
+
+    fun clearRequestedTab() {
+        _requestedTabLabel.value = null
+    }
+
+    fun clearSelectedCourse() {
+        _selectedCourse.value = null
+        _selectedCourseAccess.value = CourseAccessEvaluation()
+        _requestedTabLabel.value = null
+        _activeVideoUrl.value = null
+        _activePdfName.value = null
+        _activePdfUrl.value = null
+        clearCourseScopedData()
     }
 
     fun selectChannel(channelId: String) {
@@ -522,6 +611,103 @@ class CoursesViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun toggleCourseAdmission(course: CourseItem) {
+        val access = evaluateAccessFor(course)
+        if (!access.canManageAdmissions) {
+            _actionFeedback.value = "Only the owning organization or administrator can manage course admissions."
+            return
+        }
+        val nextStatus = if (course.admissionStatus.equals("closed", ignoreCase = true)) "open" else "closed"
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            val res = eventsRepository.updateCourseAdmissionStatus(course, nextStatus)
+            _isSubmitting.value = false
+            res.onSuccess { status ->
+                _actionFeedback.value = if (status == "open") "Course admissions opened." else "Course admissions closed."
+            }.onFailure { err ->
+                _actionFeedback.value = err.message ?: "Failed to update admission status."
+            }
+        }
+    }
+
+    fun addTimetableSlot(
+        title: String,
+        date: String,
+        time: String,
+        endTime: String,
+        durationMins: Int,
+        type: String,
+        onDone: () -> Unit = {}
+    ) {
+        val course = _selectedCourse.value ?: return
+        val access = evaluateAccessFor(course)
+        if (!access.canManageTimetable) {
+            _actionFeedback.value = "Only course instructors or organizations can schedule timetable sessions."
+            return
+        }
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            val res = eventsRepository.addScheduleEvent(
+                course = course,
+                title = title,
+                date = date,
+                time = time,
+                endTime = endTime,
+                durationMins = durationMins,
+                type = type
+            )
+            _isSubmitting.value = false
+            res.onSuccess {
+                _actionFeedback.value = "Timetable session added."
+                onDone()
+            }.onFailure { err ->
+                _actionFeedback.value = err.message ?: "Failed to add timetable session."
+            }
+        }
+    }
+
+    fun deleteTimetableSlot(event: ScheduleEvent) {
+        val course = _selectedCourse.value ?: return
+        val access = evaluateAccessFor(course)
+        if (!access.canManageTimetable) {
+            _actionFeedback.value = "Only course instructors or organizations can remove timetable sessions."
+            return
+        }
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            val res = eventsRepository.deleteScheduleEvent(course, event)
+            _isSubmitting.value = false
+            res.onSuccess {
+                _actionFeedback.value = "Timetable session removed."
+            }.onFailure { err ->
+                _actionFeedback.value = err.message ?: "Failed to remove timetable session."
+            }
+        }
+    }
+
+    fun endCourseLiveClass(event: ScheduleEvent) {
+        val course = _selectedCourse.value ?: return
+        val access = evaluateAccessFor(course)
+        if (!access.canManageTimetable) {
+            _actionFeedback.value = "Only course instructors or organizations can end a live class."
+            return
+        }
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            val res = eventsRepository.endCourseLiveClass(
+                courseId = course.id,
+                scheduleEventId = event.id,
+                ownerDocId = event.ownerDocId ?: course.ownerDocId
+            )
+            _isSubmitting.value = false
+            res.onSuccess {
+                _actionFeedback.value = "Live class session ended."
+            }.onFailure { err ->
+                _actionFeedback.value = err.message ?: "Could not end live class."
+            }
+        }
+    }
+
     fun playVideo(videoUrl: String) { _activeVideoUrl.value = videoUrl }
     fun closeVideo() { _activeVideoUrl.value = null }
     fun openPdfAttachment(name: String, url: String? = null) {
@@ -541,6 +727,8 @@ class CoursesViewModel(application: Application) : AndroidViewModel(application)
         _courses.value = emptyList()
         _selectedCourse.value = null
         _userProgress.value = null
+        _allUserProgressByCourse.value = emptyMap()
+        _allScheduleEvents.value = emptyList()
         _lessons.value = emptyList()
         _materials.value = emptyList()
         _assessments.value = emptyList()

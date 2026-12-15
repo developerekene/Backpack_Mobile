@@ -50,7 +50,7 @@ fun SubmissionsReviewScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val activeProfile = liveProfile ?: userProfile
     val role = activeProfile?.userRole ?: UserRole.INSTRUCTOR
-    val isOrg = role == UserRole.ORGANISATION || role == UserRole.SUPER_ADMIN
+    val isOrg = role == UserRole.ORGANISATION
 
     var activeSubTab by remember { mutableIntStateOf(0) }
     var appStatusFilter by remember { mutableStateOf("pending") }

@@ -463,11 +463,7 @@ class BackpackRepository(context: Context) {
                 .map { it.courseId }
                 .toSet()
 
-            val filtered = if (profile.userRole == UserRole.SUPER_ADMIN) {
-                snap.scheduleEvents
-            } else {
-                snap.scheduleEvents.filter { it.courseId in roleCourseIds }
-            }
+            val filtered = snap.scheduleEvents.filter { it.courseId in roleCourseIds }
             filtered.map { it.copy(isCheckedIn = it.courseId in checkedInTodayCourseIds) }
         }.collect { emit(it) }
     }
@@ -505,8 +501,6 @@ class BackpackRepository(context: Context) {
         observeBackpackSnapshot().map { snap ->
             if (profile.userRole == UserRole.STUDENT) {
                 snap.submissions.filter { it.userId == uid }
-            } else if (profile.userRole == UserRole.SUPER_ADMIN) {
-                snap.submissions
             } else {
                 val roleCourseIds = BackpackSnapshotParser.filterCoursesForRole(snap, profile, uid)
                     .map { it.id }

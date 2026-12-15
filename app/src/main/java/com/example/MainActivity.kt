@@ -31,7 +31,10 @@ import com.example.ui.auth.AuthState
 import com.example.ui.auth.AuthViewModel
 import com.example.ui.capture.CaptureViewModel
 import com.example.ui.courses.CoursesViewModel
+import com.example.ui.events.EventsViewModel
 import com.example.ui.home.HomeViewModel
+import com.example.ui.journal.JournalViewModel
+import com.example.ui.live.LiveCallViewModel
 import com.example.ui.main.MainScreen
 import com.example.ui.profile.ProfileAlertsViewModel
 import com.example.ui.progress.ProgressViewModel
@@ -126,6 +129,9 @@ fun BackpackApp(
                     val profileAlertsViewModel: ProfileAlertsViewModel = viewModel(factory = factory)
                     val progressViewModel: ProgressViewModel = viewModel(factory = factory)
                     val submissionsViewModel: SubmissionsViewModel = viewModel(factory = factory)
+                    val eventsViewModel: EventsViewModel = viewModel(factory = factory)
+                    val journalViewModel: JournalViewModel = viewModel(factory = factory)
+                    val liveCallViewModel: LiveCallViewModel = viewModel(factory = factory)
 
                     val liveProfile by homeViewModel.userProfile.collectAsState()
                     val effectiveProfile = if (liveProfile != null && liveProfile?.userId == state.user.userId) {
@@ -141,12 +147,16 @@ fun BackpackApp(
                         profileAlertsViewModel = profileAlertsViewModel,
                         progressViewModel = progressViewModel,
                         submissionsViewModel = submissionsViewModel,
+                        eventsViewModel = eventsViewModel,
+                        journalViewModel = journalViewModel,
+                        liveCallViewModel = liveCallViewModel,
                         userProfile = effectiveProfile,
                         isDarkMode = isDarkMode,
                         onToggleTheme = onToggleTheme,
                         initialDestination = initialDestination,
                         onDestinationHandled = onDestinationHandled,
                         onSignOut = {
+                            liveCallViewModel.resetState()
                             NotificationHelper.clearAllNotifications(context)
                             sessionStoreOwner.viewModelStore.clear()
                             authViewModel.signOut()

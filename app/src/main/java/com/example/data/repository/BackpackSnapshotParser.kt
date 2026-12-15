@@ -21,6 +21,7 @@ data class BackpackSnapshotData(
     val assessments: List<Assessment> = emptyList(),
     val submissions: List<Submission> = emptyList(),
     val scheduleEvents: List<ScheduleEvent> = emptyList(),
+    val appEvents: List<AppEvent> = emptyList(),
     val discussionChannels: List<DiscussionChannel> = emptyList(),
     val discussionMessages: List<DiscussionMessage> = emptyList(),
     val discussionPolls: List<DiscussionPoll> = emptyList(),
@@ -122,13 +123,14 @@ object BackpackSnapshotParser {
         }
 
         val cleanRole = roleRaw.lowercase().trim()
-        val isSuperAdminEmail = activeEmail.lowercase() == "ekenehq@gmail.com"
-        val isOrganisation = cleanRole.contains("organisation") ||
-            cleanRole.contains("organization") ||
-            cleanRole.contains("admin") ||
-            isSuperAdminEmail
+        val isExplicitSuperAdmin = cleanRole == "super_admin" || cleanRole == "superadmin" || cleanRole == "super admin"
+        val isOrganisation = !isExplicitSuperAdmin && (
+            cleanRole.contains("organisation") ||
+                cleanRole.contains("organization") ||
+                cleanRole.contains("admin")
+            )
         val formattedRole = when {
-            isSuperAdminEmail || cleanRole == "super_admin" -> "super_admin"
+            isExplicitSuperAdmin -> "super_admin"
             isOrganisation -> "organization"
             cleanRole.contains("instructor") -> "instructor"
             else -> "student"
@@ -224,6 +226,7 @@ object BackpackSnapshotParser {
         val assessmentsMap = linkedMapOf<String, Assessment>()
         val submissionsMap = linkedMapOf<String, Submission>()
         val scheduleEventsMap = linkedMapOf<String, ScheduleEvent>()
+        val appEventsMap = linkedMapOf<String, AppEvent>()
         val channelsMap = linkedMapOf<String, DiscussionChannel>()
         val messagesMap = linkedMapOf<String, DiscussionMessage>()
         val pollsMap = linkedMapOf<String, DiscussionPoll>()
@@ -329,6 +332,8 @@ object BackpackSnapshotParser {
                         isSponsored = m.bool("isSponsored", false),
                         sponsorName = m.strOrNull("sponsorName"),
                         sponsorEmail = m.strOrNull("sponsorEmail"),
+                        feeWaived = m.bool("feeWaived", false),
+                        paidViaBackpack = m.bool("paidViaBackpack", false),
                         accommodations = parseAccommodations(m["accommodations"]),
                         appliedAt = m.str("appliedAt")
                     )
@@ -459,7 +464,14 @@ object BackpackSnapshotParser {
                     paymentTermsAllowed = m.strList("paymentTermsAllowed"),
                     enrolledCount = m.numInt("enrolledCount", 0),
                     modules = modules,
-                    certificateConfig = certConfig
+                    certificateConfig = certConfig,
+                    approvalStatus = when (m.strOrNull("approvalStatus")) {
+                        "approved" -> "approved"
+                        "rejected" -> "rejected"
+                        else -> "pending"
+                    },
+                    category = m.strOrNull("category"),
+                    ownerDocId = doc.id
                 )
             }
 
@@ -467,6 +479,7 @@ object BackpackSnapshotParser {
                 val m = raw as? Map<*, *> ?: return@forEach
                 val id = m.str("id")
                 if (id.isNotBlank()) {
+                    val combinedCourseIds = (m.strList("courseIds") + m.strList("assignedCourses")).distinct()
                     orgMembersMap[id] = OrgMember(
                         id = id,
                         userId = m.strOrNull("userId"),
@@ -477,7 +490,7 @@ object BackpackSnapshotParser {
                         role = m.strOrNull("role") ?: "student",
                         status = m.strOrNull("status") ?: "invited",
                         joinedAt = m.str("joinedAt"),
-                        courseIds = m.strList("courseIds"),
+                        courseIds = combinedCourseIds,
                         inviteNote = m.strOrNull("inviteNote"),
                         requiresPayment = m.bool("requiresPayment", false),
                         requiresDocuments = m.bool("requiresDocuments", false),
@@ -680,10 +693,147 @@ object BackpackSnapshotParser {
                     title = m.str("title"),
                     date = m.str("date"),
                     time = m.str("time"),
+                    endTime = m.strOrNull("endTime"),
                     durationMins = m.numInt("durationMins", 60),
                     type = m.strOrNull("type") ?: "lecture",
                     meetingUrl = m.strOrNull("meetingUrl"),
-                    isActive = m.bool("isActive", false)
+                    isActive = m.bool("isActive", false),
+                    createdAt = (m["createdAt"] as? Number)?.toLong(),
+                    endedAt = (m["endedAt"] as? Number)?.toLong(),
+                    updatedAt = (m["updatedAt"] as? Number)?.toLong(),
+                    ownerDocId = doc.id
+                )
+            }
+
+            (courseMap["events"] as? List<*>)?.forEach { raw ->
+                val m = raw as? Map<*, *> ?: return@forEach
+                val id = m.str("id")
+                if (id.isBlank() || id.startsWith("evt_seed_")) return@forEach
+
+                val creatorMap = m["createdBy"] as? Map<*, *>
+                val creator = EventCreator(
+                    id = creatorMap?.str("id").orEmpty(),
+                    name = creatorMap?.strOrNull("name") ?: "Organizer",
+                    email = creatorMap?.strOrNull("email"),
+                    role = creatorMap?.strOrNull("role")
+                )
+
+                val attendees = (m["attendees"] as? List<*>)?.mapNotNull { ar ->
+                    val am = ar as? Map<*, *> ?: return@mapNotNull null
+                    val uidVal = am.str("userId")
+                    if (uidVal.isBlank()) return@mapNotNull null
+                    EventAttendee(
+                        userId = uidVal,
+                        name = am.strOrNull("name") ?: "Participant",
+                        email = am.strOrNull("email"),
+                        role = am.strOrNull("role"),
+                        isGuestSpeaker = am.bool("isGuestSpeaker", false),
+                        sessionId = am.strOrNull("sessionId"),
+                        status = am.strOrNull("status") ?: "going",
+                        courseId = am.strOrNull("courseId"),
+                        courseTitle = am.strOrNull("courseTitle"),
+                        joinedAt = am.str("joinedAt")
+                    )
+                } ?: emptyList()
+
+                val waitingRoom = (m["waitingRoom"] as? List<*>)?.mapNotNull { wr ->
+                    val wm = wr as? Map<*, *> ?: return@mapNotNull null
+                    val uidVal = wm.str("userId")
+                    if (uidVal.isBlank()) return@mapNotNull null
+                    EventWaitingParticipant(
+                        userId = uidVal,
+                        name = wm.strOrNull("name") ?: "Participant",
+                        email = wm.strOrNull("email"),
+                        role = wm.strOrNull("role"),
+                        isGuestSpeaker = wm.bool("isGuestSpeaker", false),
+                        sessionId = wm.strOrNull("sessionId"),
+                        requestedAt = wm.str("requestedAt"),
+                        status = wm.strOrNull("status") ?: "waiting",
+                        admittedAt = wm.strOrNull("admittedAt")
+                    )
+                } ?: emptyList()
+
+                val registrations = (m["registrations"] as? List<*>)?.mapNotNull { rr ->
+                    val rm = rr as? Map<*, *> ?: return@mapNotNull null
+                    val uidVal = rm.str("userId")
+                    if (uidVal.isBlank()) return@mapNotNull null
+                    EventRegistration(
+                        userId = uidVal,
+                        name = rm.strOrNull("name") ?: "Participant",
+                        email = rm.strOrNull("email"),
+                        role = rm.strOrNull("role"),
+                        registeredAt = rm.str("registeredAt")
+                    )
+                } ?: emptyList()
+
+                val facilitators = (m["facilitators"] as? List<*>)?.mapNotNull { fr ->
+                    val fm = fr as? Map<*, *> ?: return@mapNotNull null
+                    EventFacilitator(
+                        id = fm.str("id"),
+                        name = fm.str("name"),
+                        email = fm.strOrNull("email"),
+                        role = fm.strOrNull("role")
+                    )
+                } ?: emptyList()
+
+                val recurringDays = (m["recurringDays"] as? List<*>)?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
+                val rawEventType = m.strOrNull("eventType")
+                val resolvedEventType = when (rawEventType) {
+                    "go_live", "private" -> rawEventType
+                    else -> if (!m.strOrNull("courseId").isNullOrBlank() || !m.strOrNull("courseType").isNullOrBlank()) "private" else "go_live"
+                }
+
+                appEventsMap[id] = AppEvent(
+                    id = id,
+                    title = m.str("title"),
+                    subject = m.str("subject"),
+                    description = m.strOrNull("description"),
+                    date = m.str("date"),
+                    endDate = m.strOrNull("endDate"),
+                    time = m.str("time"),
+                    startTime = m.strOrNull("startTime"),
+                    endTime = m.strOrNull("endTime"),
+                    durationMinutes = m.numIntOrNull("durationMinutes"),
+                    scheduleType = m.strOrNull("scheduleType") ?: "fixed",
+                    recurringDays = recurringDays,
+                    bannerUrl = m.strOrNull("bannerUrl"),
+                    location = m.strOrNull("location") ?: "Online Live Room",
+                    link = m.strOrNull("link"),
+                    roomName = m.strOrNull("roomName"),
+                    liveSessionActive = m.bool("liveSessionActive", false),
+                    liveSessionId = m.strOrNull("liveSessionId"),
+                    liveStartedAt = m.strOrNull("liveStartedAt"),
+                    liveEndedAt = m.strOrNull("liveEndedAt"),
+                    eventType = resolvedEventType,
+                    category = m.strOrNull("category") ?: "webinar",
+                    orgId = m.strOrNull("orgId") ?: doc.id,
+                    orgName = m.strOrNull("orgName"),
+                    storageUid = m.strOrNull("storageUid") ?: doc.id,
+                    courseId = m.strOrNull("courseId"),
+                    courseTitle = m.strOrNull("courseTitle"),
+                    courseType = m.strOrNull("courseType"),
+                    privateAudience = m.strOrNull("privateAudience"),
+                    mode = m.strOrNull("mode") ?: "online",
+                    facilitatorId = m.strOrNull("facilitatorId"),
+                    facilitatorName = m.strOrNull("facilitatorName"),
+                    facilitatorEmail = m.strOrNull("facilitatorEmail"),
+                    facilitators = facilitators,
+                    createdBy = creator,
+                    attendees = attendees,
+                    waitingRoom = waitingRoom,
+                    registrations = registrations,
+                    approvalStatus = when (m.strOrNull("approvalStatus")) {
+                        "approved" -> "approved"
+                        "rejected" -> "rejected"
+                        else -> "pending"
+                    },
+                    submittedAt = m.strOrNull("submittedAt"),
+                    approvedAt = m.strOrNull("approvedAt"),
+                    approvedBy = m.strOrNull("approvedBy"),
+                    rejectedAt = m.strOrNull("rejectedAt"),
+                    rejectionReason = m.strOrNull("rejectionReason"),
+                    createdAt = m.str("createdAt"),
+                    updatedAt = m.strOrNull("updatedAt")
                 )
             }
 
@@ -797,6 +947,7 @@ object BackpackSnapshotParser {
             assessments = assessmentsMap.values.toList(),
             submissions = submissionsMap.values.toList(),
             scheduleEvents = scheduleEventsMap.values.toList(),
+            appEvents = appEventsMap.values.toList(),
             discussionChannels = channelsMap.values.toList(),
             discussionMessages = messagesMap.values.toList(),
             discussionPolls = pollsMap.values.toList(),
@@ -826,42 +977,172 @@ object BackpackSnapshotParser {
         return false
     }
 
+    /**
+     * Exact 1:1 port of Web `MyCourses.tsx` `associatedItems` builder.
+     * Classifies every course visible to the user by strict role & relationship
+     * (enrolled, payment_due, pending_approval, invited, teaching, managing).
+     */
+    fun buildAssociatedCoursesForRole(
+        snapshotData: BackpackSnapshotData,
+        profile: UserProfile,
+        uid: String
+    ): List<AssociatedCourseItem> {
+        if (uid.isBlank()) return emptyList()
+        val role = profile.userRole
+        val email = profile.email.lowercase().trim()
+        val myOrg = resolveOrganizationForUser(snapshotData, uid)
+        val myOrgMemberRecords = snapshotData.orgMembers.filter { m ->
+            (email.isNotBlank() && m.email.lowercase().trim() == email) ||
+                m.userId == uid ||
+                m.id == uid
+        }
+
+        val itemsMap = linkedMapOf<String, AssociatedCourseItem>()
+
+        // 1. Managing role (Organization)
+        if (role == UserRole.ORGANISATION) {
+            for (course in snapshotData.courses) {
+                val ownsCourse = matchesOrganization(course.orgId, uid, myOrg) ||
+                    course.createdBy == uid
+                if (ownsCourse) {
+                    itemsMap[course.id] = AssociatedCourseItem(
+                        course = course,
+                        relationship = CourseRelationship.MANAGING
+                    )
+                }
+            }
+            return itemsMap.values.toList()
+        }
+
+        // 2. Instructor role (Strict separation — excludes removed/ended/completed/graduated staff)
+        if (role == UserRole.INSTRUCTOR) {
+            val excludedStatuses = setOf("removed", "ended", "completed", "graduated")
+            val activeInstructorRecords = myOrgMemberRecords.filter { m ->
+                m.role == "instructor" && m.status.lowercase() !in excludedStatuses
+            }
+            val assignedCourseIds = activeInstructorRecords.flatMap { it.courseIds }.toSet()
+
+            for (course in snapshotData.courses) {
+                val isInstructorForCourse =
+                    course.id in assignedCourseIds ||
+                        course.instructorId == uid ||
+                        uid in course.instructors ||
+                        course.createdBy == uid ||
+                        (!course.instructorName.isNullOrBlank() && profile.name.isNotBlank() &&
+                            course.instructorName.trim().equals(profile.name.trim(), ignoreCase = true)) ||
+                        activeInstructorRecords.any { m ->
+                            m.status.equals("active", ignoreCase = true) &&
+                                (course.id in m.courseIds ||
+                                    m.orgId == course.orgId ||
+                                    "org_${m.orgId}" == course.orgId ||
+                                    m.orgId == "org_${course.orgId}")
+                        }
+                if (isInstructorForCourse) {
+                    itemsMap[course.id] = AssociatedCourseItem(
+                        course = course,
+                        relationship = CourseRelationship.TEACHING
+                    )
+                }
+            }
+            return itemsMap.values.toList()
+        }
+
+        // 3. Student role (Only approved courses; tracks enrolled, payment_due, pending_approval, invited)
+        val orgsById = snapshotData.organizations.associateBy { it.id }
+        fun isStudentMemberWaived(courseId: String): Boolean = myOrgMemberRecords.any { m ->
+            m.role == "student" &&
+                m.status.equals("active", ignoreCase = true) &&
+                !m.requiresPayment &&
+                courseId in m.courseIds
+        }
+
+        for (course in snapshotData.courses) {
+            if (!course.isApproved) continue
+
+            val req = snapshotData.enrollmentRequests.firstOrNull { r ->
+                r.userId == uid &&
+                    r.courseId == course.id &&
+                    r.status != "cancelled" &&
+                    r.status != "rejected"
+            }
+            if (req != null) {
+                if (req.status == "approved") {
+                    val courseOrg = orgsById[course.orgId]
+                        ?: snapshotData.organizations.firstOrNull { it.ownerId == course.orgId || "org_${it.ownerId}" == course.orgId }
+                    val isDonationFunded = courseOrg?.orgType == "vocational" &&
+                        course.fundingModel == "donations_sponsorships"
+                    val isWaived = req.feeWaived || (isStudentMemberWaived(course.id) && !req.paidViaBackpack)
+                    val isFreeOrPaid = course.price <= 0.0 ||
+                        req.paymentStatus == "paid" ||
+                        req.isSponsored ||
+                        isWaived ||
+                        isDonationFunded ||
+                        course.fundingModel == "donations_sponsorships"
+                    itemsMap[course.id] = AssociatedCourseItem(
+                        course = course,
+                        relationship = if (isFreeOrPaid) CourseRelationship.ENROLLED else CourseRelationship.PAYMENT_DUE,
+                        enrollment = req,
+                        isWaived = isWaived
+                    )
+                    continue
+                }
+                if (req.status == "pending") {
+                    itemsMap[course.id] = AssociatedCourseItem(
+                        course = course,
+                        relationship = CourseRelationship.PENDING_APPROVAL,
+                        enrollment = req
+                    )
+                    continue
+                }
+            }
+
+            val activeMember = myOrgMemberRecords.firstOrNull { m ->
+                m.role == "student" &&
+                    m.status.equals("active", ignoreCase = true) &&
+                    course.id in m.courseIds
+            }
+            if (activeMember != null) {
+                itemsMap[course.id] = AssociatedCourseItem(
+                    course = course,
+                    relationship = CourseRelationship.ENROLLED,
+                    isWaived = !activeMember.requiresPayment
+                )
+                continue
+            }
+
+            val invite = myOrgMemberRecords.firstOrNull { m ->
+                m.role == "student" &&
+                    m.status.equals("invited", ignoreCase = true) &&
+                    (course.id in m.courseIds || m.orgId == course.orgId || "org_${m.orgId}" == course.orgId)
+            }
+            if (invite != null) {
+                itemsMap[course.id] = AssociatedCourseItem(
+                    course = course,
+                    relationship = CourseRelationship.INVITED,
+                    invite = invite
+                )
+            }
+        }
+
+        return itemsMap.values.toList()
+    }
+
+    /**
+     * Returns only courses where the user currently has full classroom access
+     * (enrolled for students, teaching for instructors, managing for orgs/super admin).
+     */
     fun filterCoursesForRole(
         snapshotData: BackpackSnapshotData,
         profile: UserProfile,
         uid: String
     ): List<CourseItem> {
-        val role = profile.userRole
-        val email = profile.email.lowercase().trim()
-        return when (role) {
-            UserRole.STUDENT -> filterEnrolledCoursesForStudent(snapshotData, uid, profile.email)
-            UserRole.ORGANISATION -> {
-                val myOrg = resolveOrganizationForUser(snapshotData, uid)
-                snapshotData.courses.filter { c ->
-                    matchesOrganization(c.orgId, uid, myOrg) || c.createdBy == uid
-                }
+        return buildAssociatedCoursesForRole(snapshotData, profile, uid)
+            .filter { item ->
+                item.relationship == CourseRelationship.ENROLLED ||
+                    item.relationship == CourseRelationship.TEACHING ||
+                    item.relationship == CourseRelationship.MANAGING
             }
-            UserRole.INSTRUCTOR -> {
-                val assignedCourseIds = snapshotData.orgMembers
-                    .filter { m ->
-                        (m.role == "instructor" || m.role.isBlank()) &&
-                            ((email.isNotBlank() && m.email.lowercase().trim() == email) ||
-                                m.userId == uid ||
-                                m.id == uid)
-                    }
-                    .flatMap { it.courseIds }
-                    .toSet()
-                snapshotData.courses.filter { c ->
-                    c.id in assignedCourseIds ||
-                        c.instructorId == uid ||
-                        uid in c.instructors ||
-                        c.createdBy == uid ||
-                        (!c.instructorName.isNullOrBlank() && profile.name.isNotBlank() &&
-                            c.instructorName.trim().equals(profile.name.trim(), ignoreCase = true))
-                }
-            }
-            UserRole.SUPER_ADMIN -> snapshotData.courses
-        }
+            .map { it.course }
     }
 
     fun filterEnrolledCoursesForStudent(
@@ -869,37 +1150,12 @@ object BackpackSnapshotParser {
         studentUid: String,
         studentEmail: String
     ): List<CourseItem> {
-        val orgsById = snapshotData.organizations.associateBy { it.id }
-        val normalizedEmail = studentEmail.lowercase().trim()
-
-        val activeMemberCourseIds = snapshotData.orgMembers
-            .filter { m ->
-                (m.email.lowercase().trim() == normalizedEmail && normalizedEmail.isNotBlank()) ||
-                    m.userId == studentUid ||
-                    m.id == studentUid
-            }
-            .filter { it.role == "student" && it.status == "active" }
-            .flatMap { it.courseIds }
-            .toSet()
-
-        val approvedEnrollments = snapshotData.enrollmentRequests
-            .filter { it.userId == studentUid && it.status == "approved" }
-            .associateBy { it.courseId }
-
-        return snapshotData.courses.filter { course ->
-            if (course.id in activeMemberCourseIds) return@filter true
-            val req = approvedEnrollments[course.id] ?: return@filter false
-            val courseOrg = orgsById[course.orgId]
-                ?: snapshotData.organizations.firstOrNull { it.ownerId == course.orgId }
-            val isDonationFunded = courseOrg?.orgType == "vocational" &&
-                course.fundingModel == "donations_sponsorships"
-            val isPaidOrFree = course.price <= 0.0 ||
-                req.paymentStatus == "paid" ||
-                req.isSponsored ||
-                isDonationFunded ||
-                course.fundingModel == "donations_sponsorships"
-            isPaidOrFree
-        }
+        val studentProfile = UserProfile(
+            userId = studentUid,
+            email = studentEmail,
+            role = "student"
+        )
+        return filterCoursesForRole(snapshotData, studentProfile, studentUid)
     }
 
     fun computeVocationalAdmissionGate(

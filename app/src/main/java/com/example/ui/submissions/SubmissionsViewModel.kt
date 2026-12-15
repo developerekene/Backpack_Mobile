@@ -100,7 +100,6 @@ class SubmissionsViewModel(application: Application) : AndroidViewModel(applicat
             UserRole.INSTRUCTOR -> snap.enrollmentRequests.filter { req ->
                 req.courseId in roleCourseIds
             }.sortedByDescending { it.appliedAt }
-            UserRole.SUPER_ADMIN -> snap.enrollmentRequests.sortedByDescending { it.appliedAt }
             UserRole.STUDENT -> snap.enrollmentRequests.filter { it.userId == uid }
         }
 
@@ -108,7 +107,6 @@ class SubmissionsViewModel(application: Application) : AndroidViewModel(applicat
             UserRole.ORGANISATION -> snap.orgJoinRequests.filter { req ->
                 BackpackSnapshotParser.matchesOrganization(req.orgId, uid, myOrg)
             }
-            UserRole.SUPER_ADMIN -> snap.orgJoinRequests
             else -> emptyList()
         }
 
@@ -116,19 +114,13 @@ class SubmissionsViewModel(application: Application) : AndroidViewModel(applicat
             UserRole.ORGANISATION -> snap.courseDonations.filter { d ->
                 d.courseId in roleCourseIds || BackpackSnapshotParser.matchesOrganization(d.orgId, uid, myOrg)
             }
-            UserRole.SUPER_ADMIN -> snap.courseDonations
             else -> snap.courseDonations.filter { it.courseId in roleCourseIds }
         }
 
-        _assessments.value = if (role == UserRole.SUPER_ADMIN) {
-            snap.assessments
-        } else {
-            snap.assessments.filter { it.courseId in roleCourseIds }
-        }
+        _assessments.value = snap.assessments.filter { it.courseId in roleCourseIds }
 
         _submissions.value = when (role) {
             UserRole.STUDENT -> snap.submissions.filter { it.userId == uid }
-            UserRole.SUPER_ADMIN -> snap.submissions
             else -> snap.submissions.filter { it.courseId in roleCourseIds }
         }.sortedByDescending { it.submittedAt }
 
@@ -136,7 +128,6 @@ class SubmissionsViewModel(application: Application) : AndroidViewModel(applicat
             UserRole.ORGANISATION -> snap.attendanceRecords.filter { r ->
                 r.courseId in roleCourseIds || BackpackSnapshotParser.matchesOrganization(r.orgId, uid, myOrg)
             }
-            UserRole.SUPER_ADMIN -> snap.attendanceRecords
             else -> snap.attendanceRecords.filter { it.courseId in roleCourseIds }
         }.sortedByDescending { it.date }
 
@@ -145,11 +136,9 @@ class SubmissionsViewModel(application: Application) : AndroidViewModel(applicat
             .map { it.courseId }
             .toSet()
 
-        _scheduleEvents.value = (if (role == UserRole.SUPER_ADMIN) {
-            snap.scheduleEvents
-        } else {
-            snap.scheduleEvents.filter { it.courseId in roleCourseIds }
-        }).map { it.copy(isCheckedIn = it.courseId in checkedInCourseIds) }
+        _scheduleEvents.value = snap.scheduleEvents
+            .filter { it.courseId in roleCourseIds }
+            .map { it.copy(isCheckedIn = it.courseId in checkedInCourseIds) }
     }
 
     fun approveEnrollmentRequest(request: EnrollmentRequest, onDone: () -> Unit = {}) {

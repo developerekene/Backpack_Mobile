@@ -12,15 +12,13 @@ import com.google.firebase.firestore.ServerTimestamp
 enum class UserRole {
     STUDENT,
     INSTRUCTOR,
-    ORGANISATION,
-    SUPER_ADMIN;
+    ORGANISATION;
 
     val label: String
         get() = when (this) {
             STUDENT -> "Student"
             INSTRUCTOR -> "Instructor"
             ORGANISATION -> "Organisation Admin"
-            SUPER_ADMIN -> "Super Admin"
         }
 
     val technicalRole: String
@@ -28,7 +26,6 @@ enum class UserRole {
             STUDENT -> "student"
             INSTRUCTOR -> "instructor"
             ORGANISATION -> "organization"
-            SUPER_ADMIN -> "super_admin"
         }
 
     companion object {
@@ -36,7 +33,6 @@ enum class UserRole {
             if (roleStr == null) return STUDENT
             val clean = roleStr.lowercase().trim()
             return when {
-                clean.contains("super_admin") -> SUPER_ADMIN
                 clean.contains("instructor") || clean.contains("teacher") || clean.contains("lecturer") || clean.contains("faculty") -> INSTRUCTOR
                 clean.contains("organisation") || clean.contains("organization") || clean.contains("admin") || clean.contains("school") || clean.contains("org") || clean.contains("institution") -> ORGANISATION
                 else -> STUDENT
@@ -205,6 +201,8 @@ data class EnrollmentRequest(
     val isSponsored: Boolean = false,
     val sponsorName: String? = null,
     val sponsorEmail: String? = null,
+    val feeWaived: Boolean = false,
+    val paidViaBackpack: Boolean = false,
     val accommodations: SpecialNeedsAccommodations? = null,
     val appliedAt: String = ""
 )
@@ -355,8 +353,12 @@ data class CourseItem(
     val paymentTermsAllowed: List<String> = emptyList(),
     val enrolledCount: Int = 0,
     val modules: List<CourseModule> = emptyList(),
-    val certificateConfig: CertificateConfig? = null
+    val certificateConfig: CertificateConfig? = null,
+    val approvalStatus: String = "pending", // "pending" | "approved" | "rejected"
+    val category: String? = null,
+    val ownerDocId: String? = null
 ) {
+    val isApproved: Boolean get() = approvalStatus == "approved"
     fun calculateProgressPercent(progress: UserProgress?): Double {
         val totalTrackables = modules.size + modules.sumOf { it.items.size }
         if (totalTrackables <= 0 || progress == null) return 0.0
@@ -528,11 +530,16 @@ data class ScheduleEvent(
     val title: String = "",
     val date: String = "", // YYYY-MM-DD
     val time: String = "", // HH:MM
+    val endTime: String? = null,
     val durationMins: Int = 60,
     val type: String = "lecture", // "lecture" | "meeting" | "exam"
     val meetingUrl: String? = null,
     val isActive: Boolean = false,
-    val isCheckedIn: Boolean = false
+    val isCheckedIn: Boolean = false,
+    val createdAt: Long? = null,
+    val endedAt: Long? = null,
+    val updatedAt: Long? = null,
+    val ownerDocId: String? = null
 )
 
 // ==========================================

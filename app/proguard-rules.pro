@@ -20,6 +20,13 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
+# LiveKit & WebRTC
+-keep class io.livekit.** { *; }
+-keep class livekit.** { *; }
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-dontwarn io.livekit.**
+
 # Preserve line numbers and source file names for Google Play Console ANR and crash analysis
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile

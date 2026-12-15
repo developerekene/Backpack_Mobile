@@ -29,7 +29,8 @@ fun HomeScreen(
     onToggleTheme: () -> Unit,
     onNavigateToCourses: () -> Unit,
     onOpenCourse: (CourseItem) -> Unit = { onNavigateToCourses() },
-    onNavigateToCapture: () -> Unit = {}
+    onOpenCourseTab: (CourseItem, String) -> Unit = { course, _ -> onOpenCourse(course) },
+    onOpenAttendanceHub: () -> Unit = {}
 ) {
     val events by viewModel.events.collectAsState()
     val liveProfile by viewModel.userProfile.collectAsState()
@@ -37,6 +38,7 @@ fun HomeScreen(
     val allCourses by viewModel.allCourses.collectAsState()
     val organizations by viewModel.organizations.collectAsState()
     val enrollmentRequests by viewModel.enrollmentRequests.collectAsState()
+    val allEnrollmentRequests by viewModel.allEnrollmentRequests.collectAsState()
     val orgJoinRequests by viewModel.orgJoinRequests.collectAsState()
     val courseDonations by viewModel.courseDonations.collectAsState()
     val orgMembers by viewModel.orgMembers.collectAsState()
@@ -44,6 +46,7 @@ fun HomeScreen(
     val assessments by viewModel.assessments.collectAsState()
     val submissions by viewModel.submissions.collectAsState()
     val attendanceRecords by viewModel.attendanceRecords.collectAsState()
+    val isSubmitting by viewModel.isSubmitting.collectAsState()
     val statusMessage by viewModel.checkInStatusMessage.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -72,26 +75,36 @@ fun HomeScreen(
                 events = events,
                 onCheckIn = { viewModel.checkIn(it) },
                 onOpenCourse = onOpenCourse,
-                onNavigateToCourses = onNavigateToCourses
+                onOpenCourseTab = onOpenCourseTab,
+                onNavigateToCourses = onNavigateToCourses,
+                onOpenAttendanceHub = onOpenAttendanceHub
             )
             UserRole.INSTRUCTOR -> InstructorDashboardView(
                 userProfile = activeProfile,
                 courses = enrolledCourses,
                 organizations = organizations,
                 enrollmentRequests = enrollmentRequests,
+                allEnrollmentRequests = allEnrollmentRequests,
+                courseDonations = courseDonations,
                 orgMembers = orgMembers,
                 assessments = assessments,
                 submissions = submissions,
                 attendanceRecords = attendanceRecords,
                 events = events,
+                isSubmitting = isSubmitting,
+                onApproveEnrollment = { req, done -> viewModel.approveEnrollmentRequest(req, done) },
+                onRejectEnrollment = { req, reason, done -> viewModel.rejectEnrollmentRequest(req, reason, done) },
                 onCheckIn = { viewModel.checkIn(it) },
-                onOpenCourse = onOpenCourse
+                onOpenCourse = onOpenCourse,
+                onOpenCourseTab = onOpenCourseTab,
+                onOpenAttendanceHub = onOpenAttendanceHub
             )
-            UserRole.ORGANISATION, UserRole.SUPER_ADMIN -> OrganisationDashboardView(
+            UserRole.ORGANISATION -> OrganisationDashboardView(
                 userProfile = activeProfile,
                 courses = enrolledCourses,
                 organizations = organizations,
                 enrollmentRequests = enrollmentRequests,
+                allEnrollmentRequests = allEnrollmentRequests,
                 orgJoinRequests = orgJoinRequests,
                 courseDonations = courseDonations,
                 orgMembers = orgMembers,
@@ -100,7 +113,13 @@ fun HomeScreen(
                 submissions = submissions,
                 attendanceRecords = attendanceRecords,
                 events = events,
-                onOpenCourse = onOpenCourse
+                isSubmitting = isSubmitting,
+                onApproveEnrollment = { req, done -> viewModel.approveEnrollmentRequest(req, done) },
+                onRejectEnrollment = { req, reason, done -> viewModel.rejectEnrollmentRequest(req, reason, done) },
+                onCheckIn = { viewModel.checkIn(it) },
+                onOpenCourse = onOpenCourse,
+                onOpenCourseTab = onOpenCourseTab,
+                onOpenAttendanceHub = onOpenAttendanceHub
             )
         }
 

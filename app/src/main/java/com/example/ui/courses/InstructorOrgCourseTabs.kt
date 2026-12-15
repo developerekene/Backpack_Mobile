@@ -205,15 +205,56 @@ private fun InstructorAssessmentAccordionCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    submissions.forEach { sub ->
-                        AssessmentSubmissionGradingCard(
-                            submission = sub,
-                            assessment = assessment,
-                            isSubmitting = isSubmitting,
-                            onSaveEssayDraft = onSaveEssayDraft,
-                            onGradeSubmission = onGradeSubmission,
-                            onOpenAttachment = onOpenAttachment
+                    var subFilter by remember(assessment.id) {
+                        mutableStateOf(if (pendingCount > 0) "pending" else "all")
+                    }
+                    val gradedCount = submissions.size - pendingCount
+                    val visibleSubs = remember(submissions, subFilter) {
+                        when (subFilter) {
+                            "pending" -> submissions.filter { it.status != "graded" }
+                            "graded" -> submissions.filter { it.status == "graded" }
+                            else -> submissions
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "pending" to "Needs Grading ($pendingCount)",
+                            "graded" to "Graded ($gradedCount)",
+                            "all" to "All (${submissions.size})"
+                        ).forEach { (key, lbl) ->
+                            FilterChip(
+                                selected = subFilter == key,
+                                onClick = { subFilter = key },
+                                label = { Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = BackpackPrimaryBlue,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
+                        }
+                    }
+
+                    if (visibleSubs.isEmpty()) {
+                        Text(
+                            text = if (subFilter == "pending") "All submissions for this assessment are graded." else "No submissions match this filter.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    } else {
+                        visibleSubs.forEach { sub ->
+                            AssessmentSubmissionGradingCard(
+                                submission = sub,
+                                assessment = assessment,
+                                isSubmitting = isSubmitting,
+                                onSaveEssayDraft = onSaveEssayDraft,
+                                onGradeSubmission = onGradeSubmission,
+                                onOpenAttachment = onOpenAttachment
+                            )
+                        }
                     }
                 }
             }

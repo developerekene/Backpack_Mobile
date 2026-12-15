@@ -7,6 +7,7 @@ import com.example.data.model.*
 import com.example.data.repository.BackpackRepository
 import com.example.data.repository.BackpackSnapshotData
 import com.example.data.repository.BackpackSnapshotParser
+import com.example.data.repository.EventsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +22,7 @@ import java.util.Locale
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = BackpackRepository(application)
+    private val eventsRepository = EventsRepository(application)
     private var latestSnapshot = BackpackSnapshotData()
 
     private val _userProfile = MutableStateFlow<UserProfile?>(null)
@@ -28,6 +30,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _events = MutableStateFlow<List<ScheduleEvent>>(emptyList())
     val events: StateFlow<List<ScheduleEvent>> = _events
+
+    private val _allScheduleEvents = MutableStateFlow<List<ScheduleEvent>>(emptyList())
+    val allScheduleEvents: StateFlow<List<ScheduleEvent>> = _allScheduleEvents
+
+    private val _appEvents = MutableStateFlow<List<AppEvent>>(emptyList())
+    val appEvents: StateFlow<List<AppEvent>> = _appEvents
 
     private val _courses = MutableStateFlow<List<CourseItem>>(emptyList())
     val courses: StateFlow<List<CourseItem>> = _courses
@@ -40,6 +48,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _enrollmentRequests = MutableStateFlow<List<EnrollmentRequest>>(emptyList())
     val enrollmentRequests: StateFlow<List<EnrollmentRequest>> = _enrollmentRequests
+
+    private val _allEnrollmentRequests = MutableStateFlow<List<EnrollmentRequest>>(emptyList())
+    val allEnrollmentRequests: StateFlow<List<EnrollmentRequest>> = _allEnrollmentRequests
 
     private val _orgJoinRequests = MutableStateFlow<List<OrgJoinRequest>>(emptyList())
     val orgJoinRequests: StateFlow<List<OrgJoinRequest>> = _orgJoinRequests
@@ -98,22 +109,25 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
         _allCourses.value = snap.courses
         _organizations.value = snap.organizations
+        _allScheduleEvents.value = snap.scheduleEvents
+        _appEvents.value = snap.appEvents
 
         val myOrg = BackpackSnapshotParser.resolveOrganizationForUser(snap, uid)
         val roleCourses = BackpackSnapshotParser.filterCoursesForRole(snap, profile, uid)
         _courses.value = roleCourses
         val roleCourseIds = roleCourses.map { it.id }.toSet()
 
+        _allEnrollmentRequests.value = snap.enrollmentRequests
+
         _enrollmentRequests.value = when (role) {
             UserRole.STUDENT -> snap.enrollmentRequests.filter { it.userId == uid }
             UserRole.ORGANISATION -> snap.enrollmentRequests.filter { req ->
                 BackpackSnapshotParser.matchesOrganization(req.orgId, uid, myOrg) ||
                     req.courseId in roleCourseIds
-            }
+            }.sortedByDescending { it.appliedAt }
             UserRole.INSTRUCTOR -> snap.enrollmentRequests.filter { req ->
                 req.courseId in roleCourseIds
-            }
-            UserRole.SUPER_ADMIN -> snap.enrollmentRequests
+            }.sortedByDescending { it.appliedAt }
         }
 
         _orgJoinRequests.value = when (role) {
@@ -122,7 +136,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 BackpackSnapshotParser.matchesOrganization(req.orgId, uid, myOrg)
             }
             UserRole.INSTRUCTOR -> emptyList()
-            UserRole.SUPER_ADMIN -> snap.orgJoinRequests
         }
 
         _orgMembers.value = when (role) {
@@ -141,23 +154,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     m.userId == uid ||
                     (normalizedEmail.isNotBlank() && m.email.lowercase().trim() == normalizedEmail)
             }
-            UserRole.SUPER_ADMIN -> snap.orgMembers
         }
 
         _userProgressList.value = when (role) {
             UserRole.STUDENT -> snap.userProgressList.filter { it.userId == uid }
-            UserRole.SUPER_ADMIN -> snap.userProgressList
             else -> snap.userProgressList.filter { it.courseId in roleCourseIds }
         }
 
-        _assessments.value = when (role) {
-            UserRole.SUPER_ADMIN -> snap.assessments
-            else -> snap.assessments.filter { it.courseId in roleCourseIds }
-        }
+        _assessments.value = snap.assessments.filter { it.courseId in roleCourseIds }
 
         _submissions.value = when (role) {
             UserRole.STUDENT -> snap.submissions.filter { it.userId == uid }
-            UserRole.SUPER_ADMIN -> snap.submissions
             else -> snap.submissions.filter { it.courseId in roleCourseIds }
         }
 
@@ -165,7 +172,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             UserRole.ORGANISATION -> snap.attendanceRecords.filter { r ->
                 r.courseId in roleCourseIds || BackpackSnapshotParser.matchesOrganization(r.orgId, uid, myOrg)
             }
-            UserRole.SUPER_ADMIN -> snap.attendanceRecords
             else -> snap.attendanceRecords.filter { it.courseId in roleCourseIds }
         }
 
@@ -173,7 +179,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             UserRole.ORGANISATION -> snap.courseDonations.filter { d ->
                 d.courseId in roleCourseIds || BackpackSnapshotParser.matchesOrganization(d.orgId, uid, myOrg)
             }
-            UserRole.SUPER_ADMIN -> snap.courseDonations
             else -> snap.courseDonations.filter { it.courseId in roleCourseIds }
         }
 
@@ -182,14 +187,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             .map { it.courseId }
             .toSet()
 
-        _events.value = when (role) {
-            UserRole.SUPER_ADMIN -> snap.scheduleEvents.map {
-                it.copy(isCheckedIn = it.courseId in checkedInTodayCourseIds)
-            }
-            else -> snap.scheduleEvents
-                .filter { it.courseId in roleCourseIds }
-                .map { it.copy(isCheckedIn = it.courseId in checkedInTodayCourseIds) }
-        }
+        _events.value = snap.scheduleEvents
+            .filter { it.courseId in roleCourseIds }
+            .map { it.copy(isCheckedIn = it.courseId in checkedInTodayCourseIds) }
     }
 
     fun checkIn(event: ScheduleEvent) {
@@ -212,6 +212,82 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startCourseLiveClass(
+        course: CourseItem,
+        existingEvent: ScheduleEvent? = null,
+        onStarted: (ScheduleEvent) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            val result = eventsRepository.startCourseLiveClass(course, existingEvent)
+            _isSubmitting.value = false
+            result.onSuccess { liveEvent ->
+                onStarted(liveEvent)
+            }.onFailure { err ->
+                _checkInStatusMessage.value = err.message ?: "Unable to start live class."
+            }
+        }
+    }
+
+    fun endCourseLiveClass(courseId: String, scheduleEventId: String?, ownerDocId: String? = null) {
+        viewModelScope.launch {
+            eventsRepository.endCourseLiveClass(courseId, scheduleEventId, ownerDocId)
+            _checkInStatusMessage.value = "Live class session ended."
+        }
+    }
+
+    fun approveEnrollmentRequest(request: EnrollmentRequest, onDone: () -> Unit = {}) {
+        val profile = _userProfile.value
+        val role = profile?.userRole ?: UserRole.STUDENT
+        if (role == UserRole.STUDENT) {
+            _checkInStatusMessage.value = "Only instructors or organization administrators can review applications."
+            return
+        }
+        val course = _courses.value.firstOrNull { it.id == request.courseId }
+            ?: latestSnapshot.courses.firstOrNull { it.id == request.courseId }
+        val gate = BackpackSnapshotParser.computeVocationalAdmissionGate(
+            course = course,
+            organizations = _organizations.value,
+            courseDonations = _courseDonations.value,
+            enrollmentRequests = _allEnrollmentRequests.value
+        )
+        if (gate != null && !gate.canAdmitMore) {
+            _checkInStatusMessage.value = "Vocational Sponsorship Gate: Insufficient donations to admit another student (${gate.currency} ${gate.nextSeatNeededAmount} needed)."
+            return
+        }
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            val res = repository.updateEnrollmentRequest(request, "approved")
+            _isSubmitting.value = false
+            res.onSuccess { msg ->
+                _checkInStatusMessage.value = msg
+                onDone()
+            }.onFailure { err ->
+                _checkInStatusMessage.value = err.message ?: "Approval failed."
+            }
+        }
+    }
+
+    fun rejectEnrollmentRequest(request: EnrollmentRequest, reason: String?, onDone: () -> Unit = {}) {
+        val profile = _userProfile.value
+        val role = profile?.userRole ?: UserRole.STUDENT
+        if (role == UserRole.STUDENT) {
+            _checkInStatusMessage.value = "Only instructors or organization administrators can review applications."
+            return
+        }
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            val res = repository.updateEnrollmentRequest(request, "rejected", reason)
+            _isSubmitting.value = false
+            res.onSuccess { msg ->
+                _checkInStatusMessage.value = msg
+                onDone()
+            }.onFailure { err ->
+                _checkInStatusMessage.value = err.message ?: "Decline failed."
+            }
+        }
+    }
+
     fun clearMessage() {
         _checkInStatusMessage.value = null
     }
@@ -220,10 +296,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         _userProfile.value = null
         _events.value = emptyList()
+        _allScheduleEvents.value = emptyList()
+        _appEvents.value = emptyList()
         _courses.value = emptyList()
         _allCourses.value = emptyList()
         _organizations.value = emptyList()
         _enrollmentRequests.value = emptyList()
+        _allEnrollmentRequests.value = emptyList()
         _orgJoinRequests.value = emptyList()
         _courseDonations.value = emptyList()
         _orgMembers.value = emptyList()

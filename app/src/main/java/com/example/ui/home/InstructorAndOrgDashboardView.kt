@@ -32,6 +32,7 @@ fun OrganisationDashboardView(
     courses: List<CourseItem>,
     organizations: List<Organization>,
     enrollmentRequests: List<EnrollmentRequest>,
+    allEnrollmentRequests: List<EnrollmentRequest>,
     orgJoinRequests: List<OrgJoinRequest>,
     courseDonations: List<CourseDonation>,
     orgMembers: List<OrgMember>,
@@ -40,7 +41,13 @@ fun OrganisationDashboardView(
     submissions: List<Submission>,
     attendanceRecords: List<AttendanceRecord>,
     events: List<ScheduleEvent>,
-    onOpenCourse: (CourseItem) -> Unit
+    isSubmitting: Boolean,
+    onApproveEnrollment: (EnrollmentRequest, () -> Unit) -> Unit,
+    onRejectEnrollment: (EnrollmentRequest, String?, () -> Unit) -> Unit,
+    onCheckIn: (ScheduleEvent) -> Unit,
+    onOpenCourse: (CourseItem) -> Unit,
+    onOpenCourseTab: (CourseItem, String) -> Unit,
+    onOpenAttendanceHub: () -> Unit = {}
 ) {
     val uid = userProfile?.userId.orEmpty()
     val myOrg = organizations.firstOrNull {
@@ -131,18 +138,40 @@ fun OrganisationDashboardView(
                         myOrg?.location?.ifBlank { null } ?: userProfile?.location?.ifBlank { null }
                     ).joinToString(" • ")
 
-                    Text(
-                        text = "Welcome,",
-                        color = Color.White.copy(alpha = 0.88f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = fullName,
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Welcome,",
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = fullName,
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(modifier = Modifier.testTag("org_role_badge")) {
+                            StatusPillBadge(
+                                text = "Organization",
+                                containerColor = Color.White.copy(alpha = 0.22f),
+                                textColor = Color.White
+                            )
+                        }
+                    }
                     descriptionText?.let { desc ->
                         Text(
                             text = desc,
@@ -251,36 +280,24 @@ fun OrganisationDashboardView(
                 physicalHours = physicalMinutes / 60.0,
                 onlineSessions = onlineRecords.size,
                 onlineHours = onlineMinutes / 60.0,
-                instructorLogs = instructorLogsCount
+                instructorLogs = instructorLogsCount,
+                buttonLabel = "Open School Attendance Hub",
+                onOpenAttendanceHub = onOpenAttendanceHub
             )
         }
 
-        // Admissions & Donations Overview
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Admissions & Organization Queue", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Pending Applications: $pendingApps", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BackpackStatusOrange)
-                        Text("Approved: $approvedApps", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BackpackStatusGreen)
-                    }
-                    if (orgJoinRequests.isNotEmpty()) {
+        // Vocational Donations Summary (if applicable)
+        if (totalDonations > 0.0 || myOrg?.orgType == "vocational") {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Vocational Sponsorship Donations", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text(
-                            text = "Instructor/Staff Join Requests: ${orgJoinRequests.count { it.status == "pending" }} pending (${orgJoinRequests.size} total)",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (totalDonations > 0.0 || myOrg?.orgType == "vocational") {
-                        Text(
-                            text = "Vocational Sponsorship Donations: $currency ${String.format(Locale.US, "%.2f", totalDonations)} (${courseDonations.size} gifts)",
+                            text = "$currency ${String.format(Locale.US, "%.2f", totalDonations)} raised across ${courseDonations.size} gifts",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = BackpackPrimaryBlue
@@ -290,14 +307,30 @@ fun OrganisationDashboardView(
             }
         }
 
-        // Assessment Overview
+        // Admissions & Document Review Board (exact Web Dashboard.tsx location)
         item {
-            DashboardAssessmentOverviewCard(
+            DashboardAdmissionsReviewBoardCard(
+                enrollmentRequests = enrollmentRequests,
+                allEnrollmentRequests = allEnrollmentRequests,
+                orgJoinRequests = orgJoinRequests,
+                courseDonations = courseDonations,
+                orgMembers = orgMembers,
+                courses = courses,
+                organizations = organizations,
+                isOrganizationOrAdmin = true,
+                isSubmitting = isSubmitting,
+                onApproveEnrollment = onApproveEnrollment,
+                onRejectEnrollment = onRejectEnrollment
+            )
+        }
+
+        // Assessments Overview (exact Web Dashboard.tsx -> AssessmentOverview.tsx)
+        item {
+            DashboardAssessmentsOverviewCard(
                 assessments = assessments,
-                pendingSubmissions = pendingSubmissions,
-                assessmentsById = assessmentsById,
+                submissions = submissions,
                 courseMap = courseMap,
-                onOpenCourse = onOpenCourse
+                onOpenCourseTab = onOpenCourseTab
             )
         }
 
@@ -324,7 +357,7 @@ fun OrganisationDashboardView(
         // Schedule Events Section
         item {
             Text(
-                text = "Schedule Events (${events.size})",
+                text = "Schedule Events & Check-In (${events.size})",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
         }
@@ -335,7 +368,7 @@ fun OrganisationDashboardView(
                 AgendaEventCard(
                     event = event,
                     courseTitle = courseMap[event.courseId]?.title,
-                    onCheckIn = {}
+                    onCheckIn = { onCheckIn(event) }
                 )
             }
         }
@@ -348,13 +381,20 @@ fun InstructorDashboardView(
     courses: List<CourseItem>,
     organizations: List<Organization>,
     enrollmentRequests: List<EnrollmentRequest>,
+    allEnrollmentRequests: List<EnrollmentRequest>,
+    courseDonations: List<CourseDonation>,
     orgMembers: List<OrgMember>,
     assessments: List<Assessment>,
     submissions: List<Submission>,
     attendanceRecords: List<AttendanceRecord>,
     events: List<ScheduleEvent>,
+    isSubmitting: Boolean,
+    onApproveEnrollment: (EnrollmentRequest, () -> Unit) -> Unit,
+    onRejectEnrollment: (EnrollmentRequest, String?, () -> Unit) -> Unit,
     onCheckIn: (ScheduleEvent) -> Unit,
-    onOpenCourse: (CourseItem) -> Unit
+    onOpenCourse: (CourseItem) -> Unit,
+    onOpenCourseTab: (CourseItem, String) -> Unit,
+    onOpenAttendanceHub: () -> Unit = {}
 ) {
     var showOrgsDialog by remember { mutableStateOf(false) }
 
@@ -415,18 +455,51 @@ fun InstructorDashboardView(
                         userProfile?.phone?.ifBlank { null }
                     ).joinToString(" - ")
 
-                    Text(
-                        text = "Welcome,",
-                        color = Color.White.copy(alpha = 0.88f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = fullName,
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Welcome,",
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = fullName,
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.testTag("instructor_role_badge")
+                        ) {
+                            StatusPillBadge(
+                                text = "Instructor",
+                                containerColor = Color.White.copy(alpha = 0.22f),
+                                textColor = Color.White
+                            )
+                            if (userProfile?.kycVerified == true) {
+                                StatusPillBadge(
+                                    text = "KYC Verified",
+                                    containerColor = BackpackStatusGreen.copy(alpha = 0.9f),
+                                    textColor = Color.White
+                                )
+                            }
+                        }
+                    }
                     descriptionText?.let { desc ->
                         Text(
                             text = desc,
@@ -444,22 +517,6 @@ fun InstructorDashboardView(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
-                    if (linkedOrgs.isNotEmpty()) {
-                        Text(
-                            text = linkedOrgs.joinToString(" • ") { it.name },
-                            color = Color.White.copy(alpha = 0.78f),
-                            fontSize = 11.sp
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        StatusPillBadge("Instructor", Color.White.copy(alpha = 0.22f), Color.White)
-                        if (userProfile?.kycVerified == true) {
-                            StatusPillBadge("KYC Verified", BackpackStatusGreen.copy(alpha = 0.9f), Color.White)
-                        }
                     }
                 }
             }
@@ -559,17 +616,36 @@ fun InstructorDashboardView(
                 physicalHours = physicalMinutes / 60.0,
                 onlineSessions = onlineRecords.size,
                 onlineHours = onlineMinutes / 60.0,
-                instructorLogs = instructorLogs
+                instructorLogs = instructorLogs,
+                buttonLabel = "Open Attendance Hub",
+                onOpenAttendanceHub = onOpenAttendanceHub
             )
         }
 
+        // Admissions & Document Review Board (exact Web Dashboard.tsx location for instructors)
         item {
-            DashboardAssessmentOverviewCard(
+            DashboardAdmissionsReviewBoardCard(
+                enrollmentRequests = enrollmentRequests,
+                allEnrollmentRequests = allEnrollmentRequests,
+                orgJoinRequests = emptyList(),
+                courseDonations = courseDonations,
+                orgMembers = orgMembers,
+                courses = courses,
+                organizations = organizations,
+                isOrganizationOrAdmin = false,
+                isSubmitting = isSubmitting,
+                onApproveEnrollment = onApproveEnrollment,
+                onRejectEnrollment = onRejectEnrollment
+            )
+        }
+
+        // Assessments Overview (exact Web Dashboard.tsx -> AssessmentOverview.tsx)
+        item {
+            DashboardAssessmentsOverviewCard(
                 assessments = assessments,
-                pendingSubmissions = pendingSubmissions,
-                assessmentsById = assessmentsById,
+                submissions = submissions,
                 courseMap = courseMap,
-                onOpenCourse = onOpenCourse
+                onOpenCourseTab = onOpenCourseTab
             )
         }
 
@@ -618,6 +694,8 @@ private fun StatusPillBadge(text: String, containerColor: Color, textColor: Colo
             color = textColor,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
@@ -630,7 +708,9 @@ private fun AttendanceSummaryCard(
     physicalHours: Double,
     onlineSessions: Int,
     onlineHours: Double,
-    instructorLogs: Int
+    instructorLogs: Int,
+    buttonLabel: String,
+    onOpenAttendanceHub: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -685,84 +765,22 @@ private fun AttendanceSummaryCard(
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        }
-    }
-}
-
-@Composable
-private fun DashboardAssessmentOverviewCard(
-    assessments: List<Assessment>,
-    pendingSubmissions: List<Submission>,
-    assessmentsById: Map<String, Assessment>,
-    courseMap: Map<String, CourseItem>,
-    onOpenCourse: (CourseItem) -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            OutlinedButton(
+                onClick = onOpenAttendanceHub,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("open_attendance_hub_button"),
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Text("Assessments & Grading Queue", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Surface(
-                    color = if (pendingSubmissions.isNotEmpty()) BackpackStatusOrange.copy(alpha = 0.14f)
-                    else BackpackStatusGreen.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text(
-                        text = if (pendingSubmissions.isNotEmpty()) "${pendingSubmissions.size} Needs Grading" else "All Graded",
-                        color = if (pendingSubmissions.isNotEmpty()) BackpackStatusOrange else BackpackStatusGreen,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-
-            if (pendingSubmissions.isEmpty()) {
-                Text(
-                    text = "${assessments.size} published assessments • No pending submissions.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                pendingSubmissions.take(4).forEach { sub ->
-                    val ass = assessmentsById[sub.assessmentId]
-                    val course = courseMap[sub.courseId]
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = course != null) { course?.let(onOpenCourse) }
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${sub.userName?.ifBlank { null } ?: "Student"} • ${ass?.title ?: "Assessment"}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = course?.title ?: "Course",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Icon(Icons.Default.ChevronRight, contentDescription = "Open course", tint = BackpackPrimaryBlue)
-                    }
-                }
+                Icon(Icons.Default.EventAvailable, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(buttonLabel, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
         }
     }
 }
+
 
 @Composable
 private fun DashboardCourseCard(

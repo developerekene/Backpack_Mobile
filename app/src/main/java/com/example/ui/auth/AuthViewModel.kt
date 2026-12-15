@@ -43,6 +43,20 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         checkCurrentUser()
     }
 
+    private fun isSuperAdminRole(role: String?): Boolean {
+        val clean = role?.trim()?.lowercase().orEmpty()
+        return clean == "super_admin" || clean == "superadmin" || clean == "super admin"
+    }
+
+    private fun rejectSuperAdminSession() {
+        BackpackRepository.clearSessionCache()
+        runCatching { Firebase.auth.signOut() }
+        _sessionToken.value = System.currentTimeMillis()
+        _authState.value = AuthState.Idle
+        _isSubmitting.value = false
+        _errorMessage.value = "Super Admin accounts are managed on the Backpack Web Portal and are not supported on the mobile app."
+    }
+
     fun checkCurrentUser() {
         val firebaseUser = runCatching {
             FirebaseInitHelper.ensureInitialized(getApplication())
@@ -56,6 +70,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 try {
                     val profile = repository.fetchUserProfileOnce(firebaseUser.uid)
+                    if (isSuperAdminRole(profile.role)) {
+                        rejectSuperAdminSession()
+                        return@launch
+                    }
                     _sessionToken.value = System.currentTimeMillis()
                     _authState.value = AuthState.Authenticated(profile)
                 } catch (e: Exception) {
@@ -99,6 +117,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 // Crucial: Fetch the user's authentic profile & role directly from Firestore!
                 // NEVER overwrite their role on sign-in!
                 val authenticProfile = repository.fetchUserProfileOnce(user.uid)
+                if (isSuperAdminRole(authenticProfile.role)) {
+                    rejectSuperAdminSession()
+                    return@launch
+                }
                 _sessionToken.value = System.currentTimeMillis()
                 _authState.value = AuthState.Authenticated(authenticProfile)
                 _isSubmitting.value = false
@@ -115,6 +137,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isSubmitting.value = true
             val existingProfile = repository.fetchUserProfileOnce(uid)
+            if (isSuperAdminRole(existingProfile.role) || isSuperAdminRole(role)) {
+                rejectSuperAdminSession()
+                return@launch
+            }
             _sessionToken.value = System.currentTimeMillis()
             if (existingProfile.name.isNotBlank() && existingProfile.role.isNotBlank()) {
                 // Keep the exact role and data from Firestore!

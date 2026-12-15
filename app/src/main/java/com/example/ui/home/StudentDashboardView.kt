@@ -29,6 +29,16 @@ import com.example.ui.theme.BackpackStatusRed
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/**
+ * Student Dashboard matching the Web app's `src/ui/pages/Dashboard.tsx` (lines 357-1196):
+ * - Welcome header banner
+ * - Pending invitations & course applications / tuition due (if any)
+ * - 3 KPI cards: Enrolled Courses, Modules Completed, Average Score
+ * - My Enrolled Courses (tapping opens Classroom where Modules breakdown, Academic Transcript & GPA
+ *   in Assessments, Attendance, Timetable, and Certificates live — matching Web exactly)
+ * - Quick link to the dedicated Attendance Hub (`/attendance`)
+ * - Upcoming Timetable & Live Classes
+ */
 @Composable
 fun StudentDashboardView(
     userProfile: UserProfile?,
@@ -43,48 +53,40 @@ fun StudentDashboardView(
     events: List<ScheduleEvent>,
     onCheckIn: (ScheduleEvent) -> Unit,
     onOpenCourse: (CourseItem) -> Unit,
-    onNavigateToCourses: () -> Unit
+    onOpenCourseTab: (CourseItem, String) -> Unit = { course, _ -> onOpenCourse(course) },
+    onNavigateToCourses: () -> Unit,
+    onOpenAttendanceHub: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val orgsById = remember(organizations) { organizations.associateBy { it.id } }
     val allCoursesById = remember(allCourses) { allCourses.associateBy { it.id } }
+    val assessmentsById = remember(assessments) { assessments.associateBy { it.id } }
 
-    // Real total & completed curriculum items across enrolled courses
-    val (completedTrackables, totalTrackables) = remember(enrolledCourses, userProgressList) {
-        var comp = 0
-        var tot = 0
-        enrolledCourses.forEach { course ->
-            val prog = userProgressList.firstOrNull { it.courseId == course.id }
-            val courseModIds = course.modules.map { it.id }.toSet()
-            val courseItemIds = course.modules.flatMap { it.items }.map { it.id }.toSet()
-            tot += courseModIds.size + courseItemIds.size
-            if (prog != null) {
-                comp += prog.completedModuleIds.count { it in courseModIds }
-                comp += prog.completedItemIds.count { it in courseItemIds }
-            }
-        }
-        comp to tot
+    // Exact Web Dashboard.tsx KPI #2: total completed modules across enrolled courses
+    val modulesCompleted = remember(enrolledCourses, userProgressList) {
+        val enrolledIds = enrolledCourses.map { it.id }.toSet()
+        userProgressList
+            .filter { it.courseId in enrolledIds }
+            .sumOf { it.completedModuleIds.size }
     }
 
-    // Real average percentage across graded submissions (or "—" when none)
-    val averageScoreText = remember(submissions, assessments) {
-        val assessmentsById = assessments.associateBy { it.id }
-        val graded = submissions.filter { it.score != null }
-        if (graded.isEmpty()) {
-            "—"
-        } else {
-            val avgPct = graded.map { sub ->
-                val maxScore = (assessmentsById[sub.assessmentId]?.maxScore ?: 100).coerceAtLeast(1)
-                ((sub.score ?: 0.0) / maxScore.toDouble()) * 100.0
+    // Exact Web Dashboard.tsx KPI #3: Average Score across graded submissions
+    val gradedSubmissions = remember(submissions) { submissions.filter { it.score != null } }
+    val averageScoreText = remember(gradedSubmissions, assessmentsById) {
+        if (gradedSubmissions.isEmpty()) "—"
+        else {
+            val avg = gradedSubmissions.map { sub ->
+                val max = (assessmentsById[sub.assessmentId]?.maxScore ?: 100).coerceAtLeast(1)
+                ((sub.score ?: 0.0) / max.toDouble()) * 100.0
             }.average()
-            "${avgPct.roundToInt()}%"
+            "${avg.roundToInt()}%"
         }
     }
 
-    // Tuition due: Approved enrollments for paid courses that are not paid/sponsored/donation-funded
+    // Tuition due: Approved enrollments for paid courses that are not paid/sponsored/waived/donation-funded
     val unpaidApprovedEnrollments = remember(enrollmentRequests, allCoursesById, orgsById) {
         enrollmentRequests.filter { req ->
-            if (req.status != "approved" || req.paymentStatus == "paid" || req.isSponsored) return@filter false
+            if (req.status != "approved" || req.paymentStatus == "paid" || req.isSponsored || req.feeWaived) return@filter false
             val course = allCoursesById[req.courseId] ?: return@filter false
             val org = orgsById[course.orgId]
             val isDonationFunded = org?.orgType == "vocational" && course.fundingModel == "donations_sponsorships"
@@ -92,7 +94,6 @@ fun StudentDashboardView(
         }
     }
 
-    // Read-only pending / rejected applications and active org course invitations
     val nonEnrolledApplications = remember(enrollmentRequests) {
         enrollmentRequests.filter { it.status != "approved" }
     }
@@ -108,7 +109,9 @@ fun StudentDashboardView(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("student_dashboard_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -121,26 +124,28 @@ fun StudentDashboardView(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = BackpackPrimaryBlue)
             ) {
-                Column(modifier = Modifier.padding(18.dp)) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val fullName = userProfile?.name.orEmpty()
+                        .ifBlank { userProfile?.displayName.orEmpty().ifBlank { "Student" } }
+                    val descriptionText = userProfile?.bio?.ifBlank { null }
+                        ?: userProfile?.description?.ifBlank { null }
+                        ?: userProfile?.headline?.ifBlank { null }
+                    val contactLine = listOfNotNull(
+                        userProfile?.email?.ifBlank { null },
+                        userProfile?.phone?.ifBlank { null }
+                    ).joinToString(" - ")
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
                         Column(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            val fullName = userProfile?.name.orEmpty()
-                                .ifBlank { userProfile?.displayName.orEmpty().ifBlank { "Student" } }
-                            val descriptionText = userProfile?.bio?.ifBlank { null }
-                                ?: userProfile?.description?.ifBlank { null }
-                                ?: userProfile?.headline?.ifBlank { null }
-                            val contactLine = listOfNotNull(
-                                userProfile?.email?.ifBlank { null },
-                                userProfile?.phone?.ifBlank { null }
-                            ).joinToString(" - ")
-
                             Text(
                                 text = "Welcome,",
                                 color = Color.White.copy(alpha = 0.88f),
@@ -151,81 +156,102 @@ fun StudentDashboardView(
                                 text = fullName,
                                 color = Color.White,
                                 fontSize = 20.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            descriptionText?.let { desc ->
-                                Text(
-                                    text = desc,
-                                    color = Color.White.copy(alpha = 0.9f),
-                                    fontSize = 12.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (contactLine.isNotBlank()) {
-                                Text(
-                                    text = contactLine,
-                                    color = Color.White.copy(alpha = 0.84f),
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
-                        if (userProfile?.kycVerified == true) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.testTag("student_role_badge")
+                        ) {
                             Surface(
-                                color = Color.White.copy(alpha = 0.2f),
+                                color = Color.White.copy(alpha = 0.22f),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Text(
+                                    text = "Student",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            if (userProfile?.kycVerified == true) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(10.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Default.VerifiedUser,
-                                        contentDescription = "KYC Verified",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        "Verified",
-                                        color = Color.White,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Default.VerifiedUser,
+                                            contentDescription = "KYC Verified",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            "Verified",
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
+                    descriptionText?.let { desc ->
+                        Text(
+                            text = desc,
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (contactLine.isNotBlank()) {
+                        Text(
+                            text = contactLine,
+                            color = Color.White.copy(alpha = 0.84f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
         }
 
-        // Academic Standing Real Metrics
+        // Exact Web Student Dashboard 3 KPI Cards: Enrolled Courses | Modules Completed | Average Score
         item {
-            Text(
-                text = "Academic Standing",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-            Spacer(modifier = Modifier.height(8.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("student_kpi_row"),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 MetricCard(
                     modifier = Modifier.weight(1f),
-                    title = "Enrolled",
+                    title = "Enrolled Courses",
                     value = "${enrolledCourses.size}",
-                    subtitle = if (enrolledCourses.size == 1) "Course" else "Courses",
+                    subtitle = if (enrolledCourses.size == 1) "Active Course" else "Active Courses",
                     icon = Icons.Default.School,
                     iconTint = BackpackPrimaryBlue
                 )
                 MetricCard(
                     modifier = Modifier.weight(1f),
-                    title = "Completed",
-                    value = if (totalTrackables > 0) "$completedTrackables/$totalTrackables" else "0",
-                    subtitle = "Curriculum Items",
+                    title = "Modules Done",
+                    value = "$modulesCompleted",
+                    subtitle = "Modules Completed",
                     icon = Icons.Default.CheckCircle,
                     iconTint = BackpackStatusGreen
                 )
@@ -233,14 +259,58 @@ fun StudentDashboardView(
                     modifier = Modifier.weight(1f),
                     title = "Avg. Score",
                     value = averageScoreText,
-                    subtitle = "${submissions.count { it.score != null }} Graded",
-                    icon = Icons.Default.Analytics,
+                    subtitle = "${gradedSubmissions.size} Graded",
+                    icon = Icons.Default.EmojiEvents,
                     iconTint = BackpackStatusOrange
                 )
             }
         }
 
-        // Real Outstanding Tuition Due (only when actual approved unpaid enrollments exist)
+        // Pending Course Invitations (matches top of Web Student Dashboard)
+        if (pendingInvites.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Pending Invitations (${pendingInvites.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+            items(pendingInvites, key = { "inv_${it.id}" }) { invite ->
+                val orgName = orgsById[invite.orgId]?.name ?: "Organization"
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Course Invitation • $orgName", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            invite.inviteNote?.ifBlank { null }?.let {
+                                Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(
+                                text = "Accept or decline on Backpack Web.",
+                                fontSize = 11.sp,
+                                color = BackpackPrimaryBlue
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { openWebPortal("/notifications") },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Open Web", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Outstanding Tuition Fees (if any)
         if (unpaidApprovedEnrollments.isNotEmpty()) {
             item {
                 Text(
@@ -287,7 +357,9 @@ fun StudentDashboardView(
                         Spacer(modifier = Modifier.width(8.dp))
                         Button(
                             onClick = { openWebPortal("/course/${req.courseId}") },
-                            modifier = Modifier.testTag("open_web_payment_button"),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_web_payment_button"),
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = BackpackPrimaryBlue)
                         ) {
@@ -300,7 +372,7 @@ fun StudentDashboardView(
             }
         }
 
-        // My Enrolled Courses Section
+        // Exact Web Section: My Enrolled Courses
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -308,12 +380,15 @@ fun StudentDashboardView(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "My Courses (${enrolledCourses.size})",
+                    text = "My Enrolled Courses (${enrolledCourses.size})",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
                 if (enrolledCourses.isNotEmpty()) {
-                    TextButton(onClick = onNavigateToCourses) {
-                        Text("Open Classroom", fontWeight = FontWeight.Bold)
+                    TextButton(
+                        onClick = onNavigateToCourses,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("All Courses", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -347,6 +422,7 @@ fun StudentDashboardView(
                         Spacer(modifier = Modifier.height(12.dp))
                         OutlinedButton(
                             onClick = { openWebPortal("/explore") },
+                            modifier = Modifier.heightIn(min = 48.dp),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -422,55 +498,99 @@ fun StudentDashboardView(
                             color = BackpackPrimaryBlue,
                             trackColor = MaterialTheme.colorScheme.surfaceVariant
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "${course.modules.size} Modules • Tap to open classroom",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { onOpenCourse(course) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("continue_course_btn_${course.id}"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Continue Learning", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(
+                                onClick = { onOpenCourseTab(course, "assessments") },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("course_transcript_btn_${course.id}")
+                            ) {
+                                Icon(Icons.Default.EmojiEvents, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Transcript", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Invitations & Course Applications
-        if (pendingInvites.isNotEmpty() || nonEnrolledApplications.isNotEmpty()) {
-            item {
-                Text(
-                    text = "Applications & Invitations",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-            }
-            items(pendingInvites, key = { "inv_${it.id}" }) { invite ->
-                val orgName = orgsById[invite.orgId]?.name ?: "Organization"
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        // Dedicated Attendance Hub Entry Card (matches Web `/attendance`)
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenAttendanceHub() }
+                    .testTag("student_open_attendance_hub_card"),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Course Invitation • $orgName", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            invite.inviteNote?.ifBlank { null }?.let {
-                                Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text(
-                                text = "Accept or decline on Backpack Web.",
-                                fontSize = 11.sp,
-                                color = BackpackPrimaryBlue
+                        Surface(
+                            color = BackpackStatusGreen.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.EventAvailable,
+                                contentDescription = null,
+                                tint = BackpackStatusGreen,
+                                modifier = Modifier.padding(10.dp)
                             )
                         }
-                        OutlinedButton(onClick = { openWebPortal("/notifications") }) {
-                            Text("Open Web", fontSize = 12.sp)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "My Academic Attendance",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "View attendance history, engagement hours & class check-in",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = "Open Attendance Hub",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
+            }
+        }
+
+        // Non-enrolled Course Applications (pending / rejected)
+        if (nonEnrolledApplications.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Course Applications (${nonEnrolledApplications.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
             }
             items(nonEnrolledApplications, key = { "req_${it.id}" }) { req ->
                 val badgeColor = when (req.status.lowercase()) {
@@ -515,30 +635,14 @@ fun StudentDashboardView(
             }
         }
 
-        // Timetable & Schedule
-        item {
-            Text(
-                text = "Timetable & Live Classes (${events.size})",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-        }
-
-        if (events.isEmpty()) {
+        // Timetable & Live Classes
+        if (events.isNotEmpty()) {
             item {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "No upcoming timetable events for your enrolled courses.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
+                Text(
+                    text = "Timetable & Live Classes (${events.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
             }
-        } else {
             items(events, key = { it.id }) { event ->
                 val courseTitle = allCoursesById[event.courseId]?.title
                 AgendaEventCard(
