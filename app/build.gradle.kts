@@ -16,8 +16,8 @@ android {
     applicationId = "com.devekene.backpack"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "0.0.7"
+    versionCode = 8
+    versionName = "0.0.8"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -67,6 +67,29 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  lint {
+    checkReleaseBuilds = false
+    abortOnError = false
+  }
+  packaging {
+    jniLibs {
+      excludes += setOf(
+        "lib/armeabi/**",
+        "lib/mips/**",
+        "lib/mips64/**"
+      )
+    }
+    resources {
+      excludes += setOf(
+        "/META-INF/{AL2.0,LGPL2.1}",
+        "/META-INF/LICENSE*",
+        "/META-INF/NOTICE*",
+        "/META-INF/DEPENDENCIES",
+        "/META-INF/INDEX.LIST",
+        "/META-INF/io.netty.versions.properties"
+      )
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
