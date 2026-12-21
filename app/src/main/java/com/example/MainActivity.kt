@@ -36,6 +36,7 @@ import com.example.ui.home.HomeViewModel
 import com.example.ui.journal.JournalViewModel
 import com.example.ui.live.LiveCallViewModel
 import com.example.ui.main.MainScreen
+import com.example.ui.onboarding.OnboardingScreen
 import com.example.ui.profile.ProfileAlertsViewModel
 import com.example.ui.progress.ProgressViewModel
 import com.example.ui.splash.SplashScreen
@@ -60,21 +61,32 @@ class MainActivity : ComponentActivity() {
             var isDarkMode by rememberSaveable { mutableStateOf(systemDark) }
             var isSplashVisible by rememberSaveable { mutableStateOf(true) }
             val destination by pendingDestination
+            var isOnboardingCompleted by rememberSaveable {
+                mutableStateOf(!destination.isNullOrBlank())
+            }
 
             BackpackTheme(darkTheme = isDarkMode) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    if (isSplashVisible) {
-                        SplashScreen(
-                            onSplashFinished = { isSplashVisible = false }
-                        )
-                    } else {
-                        BackpackApp(
-                            application = application,
-                            isDarkMode = isDarkMode,
-                            onToggleTheme = { isDarkMode = !isDarkMode },
-                            initialDestination = destination,
-                            onDestinationHandled = { pendingDestination.value = null }
-                        )
+                    when {
+                        isSplashVisible -> {
+                            SplashScreen(
+                                onSplashFinished = { isSplashVisible = false }
+                            )
+                        }
+                        !isOnboardingCompleted -> {
+                            OnboardingScreen(
+                                onFinished = { isOnboardingCompleted = true }
+                            )
+                        }
+                        else -> {
+                            BackpackApp(
+                                application = application,
+                                isDarkMode = isDarkMode,
+                                onToggleTheme = { isDarkMode = !isDarkMode },
+                                initialDestination = destination,
+                                onDestinationHandled = { pendingDestination.value = null }
+                            )
+                        }
                     }
                 }
             }
@@ -108,6 +120,14 @@ fun BackpackApp(
     val sessionToken by authViewModel.sessionToken.collectAsState()
 
     when (val state = authState) {
+        is AuthState.Loading -> {
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = androidx.compose.ui.Alignment.Center
+            ) {
+                androidx.compose.material3.CircularProgressIndicator()
+            }
+        }
         is AuthState.Authenticated -> {
             key(state.user.userId, sessionToken) {
                 val sessionStoreOwner = remember(state.user.userId, sessionToken) {

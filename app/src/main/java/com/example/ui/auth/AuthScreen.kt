@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.theme.BackpackBluePrimary
 import com.example.ui.theme.BackpackBlueSecondary
+import com.example.util.WebPortalLauncher
 
 @Composable
 fun AuthScreen(
@@ -251,13 +252,7 @@ fun AuthScreen(
                             ) {
                                 TextButton(
                                     onClick = {
-                                        runCatching {
-                                            val intent = Intent(
-                                                Intent.ACTION_VIEW,
-                                                Uri.parse("https://backpack-edu.com/login")
-                                            )
-                                            context.startActivity(intent)
-                                        }
+                                        WebPortalLauncher.openUrlInBrowser(context, "https://backpack-edu.com/login")
                                     },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
@@ -345,10 +340,7 @@ fun AuthScreen(
 
                                     Button(
                                         onClick = {
-                                            runCatching {
-                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://backpack-edu.com/signup"))
-                                                context.startActivity(intent)
-                                            }
+                                            WebPortalLauncher.openUrlInBrowser(context, "https://backpack-edu.com/signup")
                                         },
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -364,7 +356,7 @@ fun AuthScreen(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "Continue to Web Registration",
+                                            text = "Sign up on Web",
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -376,7 +368,7 @@ fun AuthScreen(
                                         onClick = { selectedTab = 0 },
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(44.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("return_to_signin_button"),
                                         shape = RoundedCornerShape(12.dp)
                                     ) {

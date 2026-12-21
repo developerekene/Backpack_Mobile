@@ -776,6 +776,10 @@ fun MainScreen(
             onAccept = { call ->
                 dismissedCallKeys = dismissedCallKeys + call.callKey
                 if (call.isEventCall && !call.eventId.isNullOrBlank()) {
+                    val resolvedName = userProfile?.name?.trim()?.ifBlank { null }
+                        ?: userProfile?.displayName?.trim()?.ifBlank { null }
+                        ?: userProfile?.email?.substringBefore("@")?.trim()?.ifBlank { null }
+                        ?: "Backpack User"
                     activeLiveCall = LiveCallSession(
                         roomName = call.roomName,
                         title = call.title,
@@ -784,7 +788,7 @@ fun MainScreen(
                         courseId = call.courseId,
                         eventId = call.eventId,
                         scheduleEventId = call.scheduleEventId,
-                        participantName = userProfile?.name?.ifBlank { null } ?: "Participant",
+                        participantName = resolvedName,
                         userId = uid,
                         userRole = role.technicalRole
                     )
@@ -808,6 +812,10 @@ fun MainScreen(
                 ongoingCall = hostOngoingCall,
                 onReturnToCall = { call ->
                     if (!call.eventId.isNullOrBlank()) {
+                        val resolvedName = userProfile?.name?.trim()?.ifBlank { null }
+                            ?: userProfile?.displayName?.trim()?.ifBlank { null }
+                            ?: userProfile?.email?.substringBefore("@")?.trim()?.ifBlank { null }
+                            ?: "Host"
                         activeLiveCall = LiveCallSession(
                             roomName = call.roomName,
                             title = call.title,
@@ -816,7 +824,7 @@ fun MainScreen(
                             courseId = call.courseId,
                             eventId = call.eventId,
                             scheduleEventId = call.scheduleEventId,
-                            participantName = userProfile?.name?.ifBlank { null } ?: "Host",
+                            participantName = resolvedName,
                             userId = uid,
                             userRole = role.technicalRole
                         )

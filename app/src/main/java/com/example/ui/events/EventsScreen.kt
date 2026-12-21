@@ -349,17 +349,23 @@ private fun buildEventCallSession(
     event: AppEvent,
     profile: UserProfile?,
     isHost: Boolean
-): LiveCallSession = LiveCallSession(
-    roomName = LiveClassHelpers.getEventRoomName(event),
-    title = event.title,
-    subtitle = event.orgName.orEmpty(),
-    isHost = isHost,
-    courseId = event.courseId,
-    eventId = event.id,
-    participantName = profile?.name?.ifBlank { null } ?: "Participant",
-    userId = profile?.userId.orEmpty(),
-    userRole = profile?.userRole?.technicalRole ?: "student"
-)
+): LiveCallSession {
+    val resolvedName = profile?.name?.trim()?.ifBlank { null }
+        ?: profile?.displayName?.trim()?.ifBlank { null }
+        ?: profile?.email?.substringBefore("@")?.trim()?.ifBlank { null }
+        ?: if (isHost) "Host" else "Backpack User"
+    return LiveCallSession(
+        roomName = LiveClassHelpers.getEventRoomName(event),
+        title = event.title,
+        subtitle = event.orgName.orEmpty(),
+        isHost = isHost,
+        courseId = event.courseId,
+        eventId = event.id,
+        participantName = resolvedName,
+        userId = profile?.userId.orEmpty(),
+        userRole = profile?.userRole?.technicalRole ?: "student"
+    )
+}
 
 @Composable
 private fun AppEventCard(
