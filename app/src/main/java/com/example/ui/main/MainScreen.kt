@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -116,10 +117,10 @@ fun MainScreen(
 
     val tabs = remember {
         listOf(
-            NavTab("Dashboard", Icons.Default.Today, 0),
-            NavTab("Courses", Icons.Default.Class, 1),
-            NavTab("Events", Icons.Default.Event, 2),
-            NavTab("Journal", Icons.Default.MenuBook, 3)
+            NavTab("Dashboard", Icons.Filled.SpaceDashboard, Icons.Outlined.SpaceDashboard, 0),
+            NavTab("Courses", Icons.Filled.School, Icons.Outlined.School, 1),
+            NavTab("Events", Icons.Filled.Event, Icons.Outlined.Event, 2),
+            NavTab("Journal", Icons.Filled.MenuBook, Icons.Outlined.MenuBook, 3)
         )
     }
 
@@ -425,42 +426,18 @@ fun MainScreen(
                         },
                         bottomBar = {
                             if (!useNavigationRail) {
-                                NavigationBar(
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                    tonalElevation = 8.dp,
-                                    modifier = Modifier.testTag("bottom_navigation_bar")
-                                ) {
-                                    tabs.forEach { tab ->
-                                        NavigationBarItem(
-                                            selected = selectedTab == tab.index,
-                                            onClick = {
-                                                if (tab.index == 1) {
-                                                    coursesViewModel.clearSelectedCourse()
-                                                }
-                                                selectedTab = tab.index
-                                            },
-                                            modifier = Modifier.testTag("nav_tab_${tab.label.lowercase()}"),
-                                            icon = {
-                                                if (tab.index == 2 && liveEventsCount > 0) {
-                                                    BadgedBox(badge = { Badge { Text("$liveEventsCount") } }) {
-                                                        Icon(imageVector = tab.icon, contentDescription = tab.label)
-                                                    }
-                                                } else {
-                                                    Icon(imageVector = tab.icon, contentDescription = tab.label)
-                                                }
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = tab.label,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = if (selectedTab == tab.index) FontWeight.Bold else FontWeight.Normal,
-                                                    maxLines = 1
-                                                )
-                                            },
-                                            colors = NavigationBarItemDefaults.colors(selectedIconColor = BackpackPrimaryBlue)
-                                        )
+                                BackpackBottomNavigationBar(
+                                    tabs = tabs,
+                                    selectedTab = selectedTab,
+                                    liveEventsCount = liveEventsCount,
+                                    isDarkMode = isDarkMode,
+                                    onSelectTab = { tab ->
+                                        if (tab.index == 1) {
+                                            coursesViewModel.clearSelectedCourse()
+                                        }
+                                        selectedTab = tab.index
                                     }
-                                }
+                                )
                             }
                         }
                     ) { innerPadding ->
@@ -476,8 +453,9 @@ fun MainScreen(
                                 ) {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     tabs.forEach { tab ->
+                                        val isSelected = selectedTab == tab.index
                                         NavigationRailItem(
-                                            selected = selectedTab == tab.index,
+                                            selected = isSelected,
                                             onClick = {
                                                 if (tab.index == 1) {
                                                     coursesViewModel.clearSelectedCourse()
@@ -485,12 +463,13 @@ fun MainScreen(
                                                 selectedTab = tab.index
                                             },
                                             icon = {
+                                                val iconVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon
                                                 if (tab.index == 2 && liveEventsCount > 0) {
                                                     BadgedBox(badge = { Badge { Text("$liveEventsCount") } }) {
-                                                        Icon(imageVector = tab.icon, contentDescription = tab.label)
+                                                        Icon(imageVector = iconVector, contentDescription = tab.label)
                                                     }
                                                 } else {
-                                                    Icon(imageVector = tab.icon, contentDescription = tab.label)
+                                                    Icon(imageVector = iconVector, contentDescription = tab.label)
                                                 }
                                             },
                                             label = { Text(tab.label, fontSize = 11.sp) },
@@ -1086,4 +1065,9 @@ private fun NavigationMenuItem(
     }
 }
 
-data class NavTab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val index: Int)
+data class NavTab(
+    val label: String,
+    val selectedIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    val unselectedIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    val index: Int
+)
