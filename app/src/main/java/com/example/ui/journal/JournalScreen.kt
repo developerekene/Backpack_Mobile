@@ -24,28 +24,38 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.ui.BackpackPullToRefreshBox
+import com.example.core.ui.CardListSkeletonLoader
 import com.example.data.model.*
 import com.example.ui.courses.BackpackImagePreview
 import com.example.ui.theme.BackpackPrimaryBlue
 import com.example.ui.theme.BackpackStatusOrange
 import com.example.ui.theme.BackpackStatusRed
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun JournalScreen(
     viewModel: JournalViewModel,
     onNavigateBack: () -> Unit = {},
-    isEmbeddedTab: Boolean = false
+    isEmbeddedTab: Boolean = false,
+    initialSelectedPostId: String? = null,
+    onInitialPostHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val userProfile by viewModel.userProfile.collectAsState()
-    val visiblePosts by viewModel.visiblePosts.collectAsState()
-    val manageableOrgs by viewModel.manageableOrgs.collectAsState()
-    val affiliatedOrgs by viewModel.affiliatedOrgs.collectAsState()
-    val isSubmitting by viewModel.isSubmitting.collectAsState()
-    val feedback by viewModel.feedback.collectAsState()
+    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val visiblePosts by viewModel.visiblePosts.collectAsStateWithLifecycle()
+    val manageableOrgs by viewModel.manageableOrgs.collectAsStateWithLifecycle()
+    val affiliatedOrgs by viewModel.affiliatedOrgs.collectAsStateWithLifecycle()
+    val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
+    val isLoaded by viewModel.isLoaded.collectAsStateWithLifecycle()
+    val feedback by viewModel.feedback.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var isRefreshing by remember { mutableStateOf(false) }
     val uid = userProfile?.userId.orEmpty()
 
     var searchQuery by remember { mutableStateOf("") }
@@ -54,6 +64,13 @@ fun JournalScreen(
     var selectedPostId by remember { mutableStateOf<String?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var editingPost by remember { mutableStateOf<JournalPost?>(null) }
+
+    LaunchedEffect(initialSelectedPostId) {
+        if (!initialSelectedPostId.isNullOrBlank()) {
+            selectedPostId = initialSelectedPostId
+            onInitialPostHandled()
+        }
+    }
 
     LaunchedEffect(feedback) {
         feedback?.let {
@@ -276,39 +293,55 @@ fun JournalScreen(
                 }
             }
 
-            if (filteredPosts.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MenuBook,
-                            contentDescription = null,
-                            tint = BackpackPrimaryBlue.copy(alpha = 0.45f),
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Text(
-                            text = if (searchQuery.isNotBlank()) "No Matching Journal Entries" else "No Journal Entries Yet",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            text = "Share study notes, research highlights, or campus announcements by tapping Write.",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
+            BackpackPullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    scope.launch {
+                        isRefreshing = true
+                        delay(500L)
+                        isRefreshing = false
+                        snackbarHostState.showSnackbar("Journal synced")
                     }
-                }
-            } else {
-                LazyColumn(
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                if (!isLoaded && visiblePosts.isEmpty()) {
+                    CardListSkeletonLoader(itemCount = 4)
+                } else if (filteredPosts.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MenuBook,
+                                contentDescription = null,
+                                tint = BackpackPrimaryBlue.copy(alpha = 0.45f),
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Text(
+                                text = if (searchQuery.isNotBlank()) "No Matching Journal Entries" else "No Journal Entries Yet",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = "Share study notes, research highlights, or campus announcements by tapping Write.",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxSize()
@@ -322,16 +355,11 @@ fun JournalScreen(
                             onToggleLike = { viewModel.toggleLike(post) },
                             onShare = {
                                 viewModel.recordShare(post.id)
-                                val snippet = LiveClassHelpers.stripHtmlToPlainText(post.content).take(160)
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, post.title ?: "Backpack Journal")
-                                    putExtra(Intent.EXTRA_TEXT, "${post.title ?: "Backpack Journal"}\n$snippet\nhttps://backpack-edu.com/blog/${post.id}")
-                                }
-                                runCatching { context.startActivity(Intent.createChooser(shareIntent, "Share Journal")) }
+                                com.example.core.sharing.CalendarAndShareHelper.shareJournalPost(context, post)
                             }
                         )
                     }
+                }
                 }
             }
         }

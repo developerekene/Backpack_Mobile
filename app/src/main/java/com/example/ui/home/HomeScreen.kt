@@ -1,7 +1,5 @@
 package com.example.ui.home
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -16,9 +14,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.preferences.LocalAppPreferences
+import com.example.core.reminders.StudyReminderScheduler
+import com.example.core.sharing.CalendarAndShareHelper
+import com.example.core.ui.BackpackPullToRefreshBox
+import com.example.core.ui.CardListSkeletonLoader
 import com.example.data.model.*
 import com.example.ui.theme.BackpackPrimaryBlue
 import com.example.ui.theme.BackpackStatusGreen
+import com.example.ui.theme.BackpackStatusOrange
+import com.example.util.WebPortalLauncher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -32,23 +40,26 @@ fun HomeScreen(
     onOpenCourseTab: (CourseItem, String) -> Unit = { course, _ -> onOpenCourse(course) },
     onOpenAttendanceHub: () -> Unit = {}
 ) {
-    val events by viewModel.events.collectAsState()
-    val liveProfile by viewModel.userProfile.collectAsState()
-    val enrolledCourses by viewModel.courses.collectAsState()
-    val allCourses by viewModel.allCourses.collectAsState()
-    val organizations by viewModel.organizations.collectAsState()
-    val enrollmentRequests by viewModel.enrollmentRequests.collectAsState()
-    val allEnrollmentRequests by viewModel.allEnrollmentRequests.collectAsState()
-    val orgJoinRequests by viewModel.orgJoinRequests.collectAsState()
-    val courseDonations by viewModel.courseDonations.collectAsState()
-    val orgMembers by viewModel.orgMembers.collectAsState()
-    val userProgressList by viewModel.userProgressList.collectAsState()
-    val assessments by viewModel.assessments.collectAsState()
-    val submissions by viewModel.submissions.collectAsState()
-    val attendanceRecords by viewModel.attendanceRecords.collectAsState()
-    val isSubmitting by viewModel.isSubmitting.collectAsState()
-    val statusMessage by viewModel.checkInStatusMessage.collectAsState()
+    val events by viewModel.events.collectAsStateWithLifecycle()
+    val liveProfile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val enrolledCourses by viewModel.courses.collectAsStateWithLifecycle()
+    val allCourses by viewModel.allCourses.collectAsStateWithLifecycle()
+    val organizations by viewModel.organizations.collectAsStateWithLifecycle()
+    val enrollmentRequests by viewModel.enrollmentRequests.collectAsStateWithLifecycle()
+    val allEnrollmentRequests by viewModel.allEnrollmentRequests.collectAsStateWithLifecycle()
+    val orgJoinRequests by viewModel.orgJoinRequests.collectAsStateWithLifecycle()
+    val courseDonations by viewModel.courseDonations.collectAsStateWithLifecycle()
+    val orgMembers by viewModel.orgMembers.collectAsStateWithLifecycle()
+    val userProgressList by viewModel.userProgressList.collectAsStateWithLifecycle()
+    val assessments by viewModel.assessments.collectAsStateWithLifecycle()
+    val submissions by viewModel.submissions.collectAsStateWithLifecycle()
+    val attendanceRecords by viewModel.attendanceRecords.collectAsStateWithLifecycle()
+    val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
+    val isLoaded by viewModel.isLoaded.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.checkInStatusMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var isRefreshing by remember { mutableStateOf(false) }
 
     val activeProfile = liveProfile ?: userProfile
     val role = activeProfile?.userRole ?: UserRole.STUDENT
@@ -60,67 +71,82 @@ fun HomeScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        when (role) {
-            UserRole.STUDENT -> StudentDashboardView(
-                userProfile = activeProfile,
-                enrolledCourses = enrolledCourses,
-                allCourses = allCourses,
-                organizations = organizations,
-                enrollmentRequests = enrollmentRequests,
-                orgMembers = orgMembers,
-                userProgressList = userProgressList,
-                assessments = assessments,
-                submissions = submissions,
-                events = events,
-                onCheckIn = { viewModel.checkIn(it) },
-                onOpenCourse = onOpenCourse,
-                onOpenCourseTab = onOpenCourseTab,
-                onNavigateToCourses = onNavigateToCourses,
-                onOpenAttendanceHub = onOpenAttendanceHub
-            )
-            UserRole.INSTRUCTOR -> InstructorDashboardView(
-                userProfile = activeProfile,
-                courses = enrolledCourses,
-                organizations = organizations,
-                enrollmentRequests = enrollmentRequests,
-                allEnrollmentRequests = allEnrollmentRequests,
-                courseDonations = courseDonations,
-                orgMembers = orgMembers,
-                assessments = assessments,
-                submissions = submissions,
-                attendanceRecords = attendanceRecords,
-                events = events,
-                isSubmitting = isSubmitting,
-                onApproveEnrollment = { req, done -> viewModel.approveEnrollmentRequest(req, done) },
-                onRejectEnrollment = { req, reason, done -> viewModel.rejectEnrollmentRequest(req, reason, done) },
-                onCheckIn = { viewModel.checkIn(it) },
-                onOpenCourse = onOpenCourse,
-                onOpenCourseTab = onOpenCourseTab,
-                onOpenAttendanceHub = onOpenAttendanceHub
-            )
-            UserRole.ORGANISATION -> OrganisationDashboardView(
-                userProfile = activeProfile,
-                courses = enrolledCourses,
-                organizations = organizations,
-                enrollmentRequests = enrollmentRequests,
-                allEnrollmentRequests = allEnrollmentRequests,
-                orgJoinRequests = orgJoinRequests,
-                courseDonations = courseDonations,
-                orgMembers = orgMembers,
-                userProgressList = userProgressList,
-                assessments = assessments,
-                submissions = submissions,
-                attendanceRecords = attendanceRecords,
-                events = events,
-                isSubmitting = isSubmitting,
-                onApproveEnrollment = { req, done -> viewModel.approveEnrollmentRequest(req, done) },
-                onRejectEnrollment = { req, reason, done -> viewModel.rejectEnrollmentRequest(req, reason, done) },
-                onCheckIn = { viewModel.checkIn(it) },
-                onOpenCourse = onOpenCourse,
-                onOpenCourseTab = onOpenCourseTab,
-                onOpenAttendanceHub = onOpenAttendanceHub
-            )
+    BackpackPullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            scope.launch {
+                isRefreshing = true
+                delay(550L)
+                isRefreshing = false
+                snackbarHostState.showSnackbar("Dashboard synced with Backpack")
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
+        if (!isLoaded && enrolledCourses.isEmpty() && events.isEmpty()) {
+            CardListSkeletonLoader(itemCount = 4)
+        } else {
+            when (role) {
+                UserRole.STUDENT -> StudentDashboardView(
+                    userProfile = activeProfile,
+                    enrolledCourses = enrolledCourses,
+                    allCourses = allCourses,
+                    organizations = organizations,
+                    enrollmentRequests = enrollmentRequests,
+                    orgMembers = orgMembers,
+                    userProgressList = userProgressList,
+                    assessments = assessments,
+                    submissions = submissions,
+                    events = events,
+                    onCheckIn = { viewModel.checkIn(it) },
+                    onOpenCourse = onOpenCourse,
+                    onOpenCourseTab = onOpenCourseTab,
+                    onNavigateToCourses = onNavigateToCourses,
+                    onOpenAttendanceHub = onOpenAttendanceHub
+                )
+                UserRole.INSTRUCTOR -> InstructorDashboardView(
+                    userProfile = activeProfile,
+                    courses = enrolledCourses,
+                    organizations = organizations,
+                    enrollmentRequests = enrollmentRequests,
+                    allEnrollmentRequests = allEnrollmentRequests,
+                    courseDonations = courseDonations,
+                    orgMembers = orgMembers,
+                    assessments = assessments,
+                    submissions = submissions,
+                    attendanceRecords = attendanceRecords,
+                    events = events,
+                    isSubmitting = isSubmitting,
+                    onApproveEnrollment = { req, done -> viewModel.approveEnrollmentRequest(req, done) },
+                    onRejectEnrollment = { req, reason, done -> viewModel.rejectEnrollmentRequest(req, reason, done) },
+                    onCheckIn = { viewModel.checkIn(it) },
+                    onOpenCourse = onOpenCourse,
+                    onOpenCourseTab = onOpenCourseTab,
+                    onOpenAttendanceHub = onOpenAttendanceHub
+                )
+                UserRole.ORGANISATION -> OrganisationDashboardView(
+                    userProfile = activeProfile,
+                    courses = enrolledCourses,
+                    organizations = organizations,
+                    enrollmentRequests = enrollmentRequests,
+                    allEnrollmentRequests = allEnrollmentRequests,
+                    orgJoinRequests = orgJoinRequests,
+                    courseDonations = courseDonations,
+                    orgMembers = orgMembers,
+                    userProgressList = userProgressList,
+                    assessments = assessments,
+                    submissions = submissions,
+                    attendanceRecords = attendanceRecords,
+                    events = events,
+                    isSubmitting = isSubmitting,
+                    onApproveEnrollment = { req, done -> viewModel.approveEnrollmentRequest(req, done) },
+                    onRejectEnrollment = { req, reason, done -> viewModel.rejectEnrollmentRequest(req, reason, done) },
+                    onCheckIn = { viewModel.checkIn(it) },
+                    onOpenCourse = onOpenCourse,
+                    onOpenCourseTab = onOpenCourseTab,
+                    onOpenAttendanceHub = onOpenAttendanceHub
+                )
+            }
         }
 
         SnackbarHost(
@@ -279,24 +305,86 @@ fun AgendaEventCard(
                 }
             }
 
-            event.meetingUrl?.ifBlank { null }?.let { url ->
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
+            val prefs = LocalAppPreferences.current
+            val reminderKey = "sched_${event.id}"
+            val isReminderSet = reminderKey in prefs.reminderIds
+            var reminderFeedback by remember { mutableStateOf<String?>(null) }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                event.meetingUrl?.ifBlank { null }?.let { url ->
+                    OutlinedButton(
+                        onClick = { WebPortalLauncher.openUrlInBrowser(context, url) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (event.isActive) "Join Live Class" else "Open Link",
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                IconButton(
                     onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        }
+                        val (_, msg) = StudyReminderScheduler.toggleReminder(
+                            context = context,
+                            reminderId = reminderKey,
+                            title = event.title,
+                            dateStr = event.date,
+                            timeStr = event.time,
+                            destination = "dashboard"
+                        )
+                        reminderFeedback = msg
                     },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(8.dp)
+                    modifier = Modifier.testTag("agenda_reminder_btn_${event.id}")
                 ) {
-                    Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (event.isActive) "Join Live Class" else "Open Meeting Link",
-                        fontSize = 12.sp
+                    Icon(
+                        imageVector = if (isReminderSet) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
+                        contentDescription = if (isReminderSet) "Cancel Study Reminder" else "Remind Me 15 Min Before",
+                        tint = if (isReminderSet) BackpackStatusOrange else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+
+                IconButton(
+                    onClick = { CalendarAndShareHelper.addScheduleClassToCalendar(context, event, courseTitle) },
+                    modifier = Modifier.testTag("agenda_calendar_btn_${event.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.EventAvailable,
+                        contentDescription = "Add Class to Calendar",
+                        tint = BackpackPrimaryBlue
+                    )
+                }
+
+                IconButton(
+                    onClick = { CalendarAndShareHelper.shareScheduleClass(context, event, courseTitle) },
+                    modifier = Modifier.testTag("agenda_share_btn_${event.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Share Class",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            reminderFeedback?.let { note ->
+                Text(
+                    text = note,
+                    fontSize = 11.sp,
+                    color = BackpackPrimaryBlue,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
             }
         }
     }

@@ -1,31 +1,49 @@
 package com.example
 
 import android.app.Application
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.core.network.NetworkMonitor
+import com.example.core.preferences.AppPreferencesStore
+import com.example.core.preferences.AppUserPreferences
+import com.example.core.preferences.LocalAppPreferences
+import com.example.core.preferences.ThemeMode
+import com.example.core.ui.BiometricLockOverlay
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.AuthState
 import com.example.ui.auth.AuthViewModel
@@ -47,48 +65,146 @@ import com.example.util.NotificationHelper
 
 class MainActivity : ComponentActivity() {
     private val pendingDestination = mutableStateOf<String?>(null)
+    private val isInPipModeState = mutableStateOf(false)
+    private val isAppLockedState = mutableStateOf(false)
+    private var isLiveCallActive: Boolean = false
+    private var hasCompletedInitialResume: Boolean = false
+
+    private lateinit var preferencesStore: AppPreferencesStore
+    private lateinit var networkMonitor: NetworkMonitor
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         FirebaseInitHelper.ensureInitialized(applicationContext)
         NotificationHelper.createNotificationChannel(applicationContext)
+        preferencesStore = AppPreferencesStore.getInstance(applicationContext)
+        networkMonitor = NetworkMonitor(applicationContext)
         pendingDestination.value = intent?.getStringExtra(NotificationHelper.EXTRA_OPEN_DESTINATION)
+
+        if (preferencesStore.preferences.value.biometricLockEnabled) {
+            isAppLockedState.value = true
+        }
 
         enableEdgeToEdge()
 
         setContent {
+            val preferences by preferencesStore.preferences.collectAsStateWithLifecycle()
+            val isOnline by networkMonitor.isOnline.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
-            var isDarkMode by rememberSaveable { mutableStateOf(systemDark) }
+            val isDarkMode = when (preferences.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+
+            // Sync system status/navigation bar icon contrast dynamically with active theme
+            val view = LocalView.current
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !isDarkMode
+                controller.isAppearanceLightNavigationBars = !isDarkMode
+            }
+
             var isSplashVisible by rememberSaveable { mutableStateOf(true) }
             val destination by pendingDestination
             var isOnboardingCompleted by rememberSaveable {
                 mutableStateOf(!destination.isNullOrBlank())
             }
+            val isInPipMode by isInPipModeState
+            val isAppLocked by isAppLockedState
 
-            BackpackTheme(darkTheme = isDarkMode) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    when {
-                        isSplashVisible -> {
-                            SplashScreen(
-                                onSplashFinished = { isSplashVisible = false }
-                            )
-                        }
-                        !isOnboardingCompleted -> {
-                            OnboardingScreen(
-                                onFinished = { isOnboardingCompleted = true }
-                            )
-                        }
-                        else -> {
-                            BackpackApp(
-                                application = application,
-                                isDarkMode = isDarkMode,
-                                onToggleTheme = { isDarkMode = !isDarkMode },
-                                initialDestination = destination,
-                                onDestinationHandled = { pendingDestination.value = null }
-                            )
+            val baseDensity = LocalDensity.current
+            val scaledDensity = remember(baseDensity, preferences.fontScale) {
+                Density(
+                    density = baseDensity.density,
+                    fontScale = baseDensity.fontScale * preferences.fontScale.multiplier
+                )
+            }
+
+            CompositionLocalProvider(
+                LocalDensity provides scaledDensity,
+                LocalAppPreferences provides preferences
+            ) {
+                BackpackTheme(darkTheme = isDarkMode) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        when {
+                            isSplashVisible -> {
+                                SplashScreen(
+                                    onSplashFinished = { isSplashVisible = false }
+                                )
+                            }
+                            !isOnboardingCompleted -> {
+                                OnboardingScreen(
+                                    onFinished = { isOnboardingCompleted = true }
+                                )
+                            }
+                            else -> {
+                                BackpackApp(
+                                    application = application,
+                                    isDarkMode = isDarkMode,
+                                    isOnline = isOnline,
+                                    preferences = preferences,
+                                    preferencesStore = preferencesStore,
+                                    isInPipMode = isInPipMode,
+                                    isAppLocked = isAppLocked,
+                                    onUnlockApp = { isAppLockedState.value = false },
+                                    onToggleTheme = { preferencesStore.toggleDarkTheme(isDarkMode) },
+                                    onActiveLiveCallChanged = { active -> isLiveCallActive = active },
+                                    onEnterPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        { enterCallPipMode() }
+                                    } else {
+                                        null
+                                    },
+                                    initialDestination = destination,
+                                    onDestinationHandled = { pendingDestination.value = null }
+                                )
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        networkMonitor.start()
+        if (hasCompletedInitialResume &&
+            preferencesStore.preferences.value.biometricLockEnabled &&
+            !isLiveCallActive
+        ) {
+            isAppLockedState.value = true
+        }
+        hasCompletedInitialResume = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        networkMonitor.stop()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (isLiveCallActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            enterCallPipMode()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeState.value = isInPictureInPictureMode
+    }
+
+    private fun enterCallPipMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
             }
         }
     }
@@ -107,7 +223,15 @@ class MainActivity : ComponentActivity() {
 fun BackpackApp(
     application: Application,
     isDarkMode: Boolean,
+    isOnline: Boolean,
+    preferences: AppUserPreferences,
+    preferencesStore: AppPreferencesStore,
+    isInPipMode: Boolean,
+    isAppLocked: Boolean,
+    onUnlockApp: () -> Unit,
     onToggleTheme: () -> Unit,
+    onActiveLiveCallChanged: (Boolean) -> Unit,
+    onEnterPip: (() -> Unit)?,
     initialDestination: String? = null,
     onDestinationHandled: () -> Unit = {}
 ) {
@@ -116,19 +240,33 @@ fun BackpackApp(
         ViewModelProvider.AndroidViewModelFactory.getInstance(application)
     }
     val authViewModel: AuthViewModel = viewModel(factory = factory)
-    val authState by authViewModel.authState.collectAsState()
-    val sessionToken by authViewModel.sessionToken.collectAsState()
+    val authState by authViewModel.authState.collectAsStateWithLifecycle()
+    val sessionToken by authViewModel.sessionToken.collectAsStateWithLifecycle()
 
     when (val state = authState) {
         is AuthState.Loading -> {
-            androidx.compose.foundation.layout.Box(
+            Box(
                 modifier = Modifier.fillMaxSize(),
-                contentAlignment = androidx.compose.ui.Alignment.Center
+                contentAlignment = Alignment.Center
             ) {
-                androidx.compose.material3.CircularProgressIndicator()
+                CircularProgressIndicator()
             }
         }
         is AuthState.Authenticated -> {
+            if (isAppLocked && preferences.biometricLockEnabled) {
+                BiometricLockOverlay(
+                    userName = state.user.name.ifBlank { state.user.displayName },
+                    onUnlocked = onUnlockApp,
+                    onSignOut = {
+                        onUnlockApp()
+                        preferencesStore.setBiometricLockEnabled(false)
+                        NotificationHelper.clearAllNotifications(context)
+                        authViewModel.signOut()
+                    }
+                )
+                return
+            }
+
             key(state.user.userId, sessionToken) {
                 val sessionStoreOwner = remember(state.user.userId, sessionToken) {
                     object : ViewModelStoreOwner {
@@ -153,7 +291,7 @@ fun BackpackApp(
                     val journalViewModel: JournalViewModel = viewModel(factory = factory)
                     val liveCallViewModel: LiveCallViewModel = viewModel(factory = factory)
 
-                    val liveProfile by homeViewModel.userProfile.collectAsState()
+                    val liveProfile by homeViewModel.userProfile.collectAsStateWithLifecycle()
                     val effectiveProfile = if (liveProfile != null && liveProfile?.userId == state.user.userId) {
                         liveProfile!!
                     } else {
@@ -172,10 +310,17 @@ fun BackpackApp(
                         liveCallViewModel = liveCallViewModel,
                         userProfile = effectiveProfile,
                         isDarkMode = isDarkMode,
+                        isOnline = isOnline,
+                        preferences = preferences,
+                        preferencesStore = preferencesStore,
+                        isInPipMode = isInPipMode,
                         onToggleTheme = onToggleTheme,
+                        onActiveLiveCallChanged = onActiveLiveCallChanged,
+                        onEnterPip = onEnterPip,
                         initialDestination = initialDestination,
                         onDestinationHandled = onDestinationHandled,
                         onSignOut = {
+                            onActiveLiveCallChanged(false)
                             liveCallViewModel.resetState()
                             NotificationHelper.clearAllNotifications(context)
                             sessionStoreOwner.viewModelStore.clear()

@@ -79,6 +79,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _isSubmitting = MutableStateFlow(false)
     val isSubmitting: StateFlow<Boolean> = _isSubmitting
 
+    private val _isLoaded = MutableStateFlow(false)
+    val isLoaded: StateFlow<Boolean> = _isLoaded
+
     init {
         observeProfileAndSnapshot()
     }
@@ -96,6 +99,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     _userProfile.value = profile
                     latestSnapshot = snap
                     recompute(snap, profile)
+                    _isLoaded.value = true
                 }
         }
     }

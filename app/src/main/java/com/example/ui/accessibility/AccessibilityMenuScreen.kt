@@ -1,5 +1,6 @@
 package com.example.ui.accessibility
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +28,8 @@ fun AccessibilityMenuScreen(
     onNavigateBack: () -> Unit
 ) {
     val acc = userProfile?.accommodations
+
+    BackHandler { onNavigateBack() }
 
     Scaffold(
         topBar = {

@@ -377,9 +377,7 @@ fun EmptyCoursesView(isStudent: Boolean = true) {
             Spacer(modifier = Modifier.height(16.dp))
             OutlinedButton(
                 onClick = {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://backpack-edu.com")))
-                    }
+                    com.example.util.WebPortalLauncher.openUrlInBrowser(context, "https://backpack-edu.com")
                 },
                 shape = RoundedCornerShape(10.dp)
             ) {

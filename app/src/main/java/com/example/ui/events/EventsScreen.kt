@@ -23,12 +23,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.ui.BackpackPullToRefreshBox
+import com.example.core.ui.CardListSkeletonLoader
 import com.example.data.model.*
 import com.example.ui.courses.BackpackImagePreview
 import com.example.ui.theme.BackpackPrimaryBlue
 import com.example.ui.theme.BackpackStatusGreen
 import com.example.ui.theme.BackpackStatusOrange
 import com.example.ui.theme.BackpackStatusRed
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,16 +41,21 @@ fun EventsScreen(
     viewModel: EventsViewModel,
     onJoinLiveCall: (LiveCallSession) -> Unit,
     onNavigateBack: () -> Unit = {},
-    isEmbeddedTab: Boolean = false
+    isEmbeddedTab: Boolean = false,
+    initialSelectedEventId: String? = null,
+    onInitialEventHandled: () -> Unit = {}
 ) {
-    val userProfile by viewModel.userProfile.collectAsState()
-    val visibleEvents by viewModel.visibleEvents.collectAsState()
-    val courses by viewModel.courses.collectAsState()
-    val organizations by viewModel.organizations.collectAsState()
-    val isSubmitting by viewModel.isSubmitting.collectAsState()
-    val feedback by viewModel.feedback.collectAsState()
+    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val visibleEvents by viewModel.visibleEvents.collectAsStateWithLifecycle()
+    val courses by viewModel.courses.collectAsStateWithLifecycle()
+    val organizations by viewModel.organizations.collectAsStateWithLifecycle()
+    val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
+    val isLoaded by viewModel.isLoaded.collectAsStateWithLifecycle()
+    val feedback by viewModel.feedback.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var isRefreshing by remember { mutableStateOf(false) }
     val uid = userProfile?.userId.orEmpty()
     val canCreate = viewModel.canCreateEvent()
 
@@ -54,6 +64,13 @@ fun EventsScreen(
     var selectedEventId by remember { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingEvent by remember { mutableStateOf<AppEvent?>(null) }
+
+    LaunchedEffect(initialSelectedEventId) {
+        if (!initialSelectedEventId.isNullOrBlank()) {
+            selectedEventId = initialSelectedEventId
+            onInitialEventHandled()
+        }
+    }
 
     LaunchedEffect(feedback) {
         feedback?.let {
@@ -281,17 +298,33 @@ fun EventsScreen(
                 }
             }
 
-            if (filteredEvents.isEmpty()) {
-                EmptyEventsPlaceholder(
-                    title = if (searchQuery.isNotBlank()) "No Matching Events" else "No Events Yet",
-                    subtitle = if (canCreate) {
-                        "Tap Create to schedule a live webinar, conference, workshop, or private session."
-                    } else {
-                        "Upcoming organization and platform events will appear here automatically."
+            BackpackPullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    scope.launch {
+                        isRefreshing = true
+                        delay(500L)
+                        isRefreshing = false
+                        snackbarHostState.showSnackbar("Events synced")
                     }
-                )
-            } else {
-                LazyColumn(
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                if (!isLoaded && visibleEvents.isEmpty()) {
+                    CardListSkeletonLoader(itemCount = 4)
+                } else if (filteredEvents.isEmpty()) {
+                    EmptyEventsPlaceholder(
+                        title = if (searchQuery.isNotBlank()) "No Matching Events" else "No Events Yet",
+                        subtitle = if (canCreate) {
+                            "Tap Create to schedule a live webinar, conference, workshop, or private session."
+                        } else {
+                            "Upcoming organization and platform events will appear here automatically."
+                        }
+                    )
+                } else {
+                    LazyColumn(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxSize()
@@ -328,6 +361,7 @@ fun EventsScreen(
             }
         }
     }
+}
 
     if (showCreateDialog) {
         EventEditorDialog(

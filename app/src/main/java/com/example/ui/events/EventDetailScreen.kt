@@ -21,6 +21,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.preferences.LocalAppPreferences
+import com.example.core.reminders.StudyReminderScheduler
+import com.example.core.sharing.CalendarAndShareHelper
 import com.example.data.model.*
 import com.example.ui.courses.BackpackImagePreview
 import com.example.ui.theme.BackpackPrimaryBlue
@@ -28,6 +31,7 @@ import com.example.ui.theme.BackpackStatusGreen
 import com.example.ui.theme.BackpackStatusOrange
 import com.example.ui.theme.BackpackStatusRed
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,10 +88,16 @@ fun EventDetailScreen(
     }
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val prefs = LocalAppPreferences.current
+    val reminderKey = "evt_${event.id}"
+    val isReminderSet = reminderKey in prefs.reminderIds
 
     BackHandler { onNavigateBack() }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Event Details", fontWeight = FontWeight.Bold) },
@@ -99,14 +109,32 @@ fun EventDetailScreen(
                 actions = {
                     IconButton(
                         onClick = {
-                            val shareText = "${event.title}\n${event.date} at ${event.startTime ?: event.time}\nhttps://backpack-edu.com/events/${event.id}"
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, event.title)
-                                putExtra(Intent.EXTRA_TEXT, shareText)
-                            }
-                            runCatching { context.startActivity(Intent.createChooser(intent, "Share Event")) }
+                            val (_, msg) = StudyReminderScheduler.toggleReminder(
+                                context = context,
+                                reminderId = reminderKey,
+                                title = event.title,
+                                dateStr = event.date,
+                                timeStr = event.startTime?.ifBlank { null } ?: event.time,
+                                destination = "events"
+                            )
+                            scope.launch { snackbarHostState.showSnackbar(msg) }
                         },
+                        modifier = Modifier.testTag("event_detail_reminder_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (isReminderSet) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
+                            contentDescription = if (isReminderSet) "Cancel Reminder" else "Remind Me",
+                            tint = if (isReminderSet) BackpackStatusOrange else LocalContentColor.current
+                        )
+                    }
+                    IconButton(
+                        onClick = { CalendarAndShareHelper.addAppEventToCalendar(context, event) },
+                        modifier = Modifier.testTag("event_detail_calendar_btn")
+                    ) {
+                        Icon(Icons.Default.EventAvailable, contentDescription = "Add to Calendar")
+                    }
+                    IconButton(
+                        onClick = { CalendarAndShareHelper.shareAppEvent(context, event) },
                         modifier = Modifier.testTag("event_detail_share_btn")
                     ) {
                         Icon(Icons.Default.Share, contentDescription = "Share Event")

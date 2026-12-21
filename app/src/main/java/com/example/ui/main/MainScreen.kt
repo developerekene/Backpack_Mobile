@@ -30,7 +30,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.core.preferences.AppPreferencesStore
+import com.example.core.preferences.AppUserPreferences
+import com.example.core.ui.AppPreferencesSheet
+import com.example.core.ui.GlobalSearchOverlay
+import com.example.core.ui.OfflineStatusBanner
 import com.example.data.model.*
 import com.example.ui.accessibility.AccessibilityMenuScreen
 import com.example.ui.attendance.AttendanceHubScreen
@@ -44,6 +50,7 @@ import com.example.ui.journal.JournalScreen
 import com.example.ui.journal.JournalViewModel
 import com.example.ui.live.HostOngoingCallBanner
 import com.example.ui.live.IncomingLiveCallModal
+import com.example.ui.live.LiveCallGreenRoomDialog
 import com.example.ui.live.LiveCallScreen
 import com.example.ui.live.LiveCallViewModel
 import com.example.ui.notifications.NotificationsScreen
@@ -70,7 +77,13 @@ fun MainScreen(
     liveCallViewModel: LiveCallViewModel,
     userProfile: UserProfile?,
     isDarkMode: Boolean,
+    isOnline: Boolean = true,
+    preferences: AppUserPreferences = AppUserPreferences(),
+    preferencesStore: AppPreferencesStore? = null,
+    isInPipMode: Boolean = false,
     onToggleTheme: () -> Unit,
+    onActiveLiveCallChanged: (Boolean) -> Unit = {},
+    onEnterPip: (() -> Unit)? = null,
     initialDestination: String? = null,
     onDestinationHandled: () -> Unit = {},
     onSignOut: () -> Unit
@@ -113,8 +126,19 @@ fun MainScreen(
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var currentSubScreen by rememberSaveable { mutableStateOf<String?>(null) } // "profile", "attendance", "notifications", "accessibility"
     var showHamburgerDrawer by rememberSaveable { mutableStateOf(false) }
+    var showGlobalSearch by rememberSaveable { mutableStateOf(false) }
+    var showPreferencesSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingGreenRoomCall by remember { mutableStateOf<LiveCallSession?>(null) }
     var activeLiveCall by remember { mutableStateOf<LiveCallSession?>(null) }
+    var activeCallInitialMicOn by remember { mutableStateOf(preferences.defaultJoinMicOn) }
+    var activeCallInitialCamOn by remember { mutableStateOf(preferences.defaultJoinCamOn) }
     var dismissedCallKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingOpenEventId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingOpenPostId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(activeLiveCall) {
+        onActiveLiveCallChanged(activeLiveCall != null)
+    }
 
     LaunchedEffect(initialDestination) {
         if (!initialDestination.isNullOrBlank()) {
@@ -152,14 +176,15 @@ fun MainScreen(
         currentSubScreen = null
     }
 
-    val unreadCount by profileAlertsViewModel.unreadCount.collectAsState()
-    val allScheduleEvents by homeViewModel.allScheduleEvents.collectAsState()
-    val allCourses by homeViewModel.allCourses.collectAsState()
-    val roleCourses by homeViewModel.courses.collectAsState()
-    val organizations by homeViewModel.organizations.collectAsState()
-    val enrollmentRequests by homeViewModel.enrollmentRequests.collectAsState()
-    val orgMembers by homeViewModel.orgMembers.collectAsState()
-    val visibleAppEvents by eventsViewModel.visibleEvents.collectAsState()
+    val unreadCount by profileAlertsViewModel.unreadCount.collectAsStateWithLifecycle()
+    val allScheduleEvents by homeViewModel.allScheduleEvents.collectAsStateWithLifecycle()
+    val allCourses by homeViewModel.allCourses.collectAsStateWithLifecycle()
+    val roleCourses by homeViewModel.courses.collectAsStateWithLifecycle()
+    val organizations by homeViewModel.organizations.collectAsStateWithLifecycle()
+    val enrollmentRequests by homeViewModel.enrollmentRequests.collectAsStateWithLifecycle()
+    val orgMembers by homeViewModel.orgMembers.collectAsStateWithLifecycle()
+    val visibleAppEvents by eventsViewModel.visibleEvents.collectAsStateWithLifecycle()
+    val visibleJournalPosts by journalViewModel.visiblePosts.collectAsStateWithLifecycle()
 
     // Exact Web parity (`IncomingLiveClassCallModal.tsx`): student enrolled/added course IDs
     val myStudentCourseIds = remember(uid, userProfile?.email, enrollmentRequests, orgMembers, allCourses) {
@@ -278,7 +303,7 @@ fun MainScreen(
         null
     }
 
-    // Full-screen Live Event Audio/Video + Screen Sharing Call Screen
+    // Full-screen Live Event Audio/Video + Screen Sharing Call Screen (with PiP support)
     activeLiveCall?.let { callSession ->
         val matchedEvent = remember(visibleAppEvents, callSession.eventId) {
             callSession.eventId?.let { eid -> visibleAppEvents.firstOrNull { it.id == eid } }
@@ -293,6 +318,10 @@ fun MainScreen(
             viewModel = liveCallViewModel,
             activeEvent = matchedEvent,
             scheduleOwnerDocId = matchedSchedOwner,
+            initialMicOn = activeCallInitialMicOn,
+            initialCamOn = activeCallInitialCamOn,
+            isInPipMode = isInPipMode,
+            onEnterPip = onEnterPip,
             onAdmitWaitingUser = { evt, targetUid -> eventsViewModel.admitWaitingUser(evt, targetUid) },
             onAdmitAllWaiting = { evt -> eventsViewModel.admitAllWaitingUsers(evt) },
             onRejectWaitingUser = { evt, targetUid -> eventsViewModel.rejectWaitingUser(evt, targetUid) },
@@ -337,137 +366,205 @@ fun MainScreen(
                 )
             }
             else -> {
-                Scaffold(
-                    topBar = {
-                        TopAppBar(
-                            title = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.ic_backpack_logo),
-                                        contentDescription = "Logo",
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = "BACKPACK",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 18.sp,
-                                        letterSpacing = 1.sp
-                                    )
-                                }
-                            },
-                            actions = {
-                                IconButton(
-                                    onClick = { currentSubScreen = "notifications" },
-                                    modifier = Modifier.testTag("top_navbar_notifications_button")
-                                ) {
-                                    if (unreadCount > 0) {
-                                        BadgedBox(badge = { Badge { Text("$unreadCount") } }) {
-                                            Icon(imageVector = Icons.Default.Notifications, contentDescription = "Notifications")
+                val liveEventsCount = visibleAppEvents.count { it.liveSessionActive }
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val useNavigationRail = maxWidth >= 600.dp
+
+                    Scaffold(
+                        topBar = {
+                            Column {
+                                TopAppBar(
+                                    title = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Image(
+                                                painter = painterResource(id = R.drawable.ic_backpack_logo),
+                                                contentDescription = "Logo",
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = "BACKPACK",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 18.sp,
+                                                letterSpacing = 1.sp
+                                            )
                                         }
-                                    } else {
-                                        Icon(imageVector = Icons.Default.Notifications, contentDescription = "Notifications")
+                                    },
+                                    actions = {
+                                        IconButton(
+                                            onClick = { showGlobalSearch = true },
+                                            modifier = Modifier.testTag("top_navbar_search_button")
+                                        ) {
+                                            Icon(imageVector = Icons.Default.Search, contentDescription = "Quick Search")
+                                        }
+
+                                        IconButton(
+                                            onClick = { currentSubScreen = "notifications" },
+                                            modifier = Modifier.testTag("top_navbar_notifications_button")
+                                        ) {
+                                            if (unreadCount > 0) {
+                                                BadgedBox(badge = { Badge { Text("$unreadCount") } }) {
+                                                    Icon(imageVector = Icons.Default.Notifications, contentDescription = "Notifications")
+                                                }
+                                            } else {
+                                                Icon(imageVector = Icons.Default.Notifications, contentDescription = "Notifications")
+                                            }
+                                        }
+
+                                        IconButton(
+                                            onClick = { showHamburgerDrawer = true },
+                                            modifier = Modifier.testTag("hamburger_menu_button")
+                                        ) {
+                                            Icon(imageVector = Icons.Default.Menu, contentDescription = "Open Menu")
+                                        }
+                                    },
+                                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
+                                )
+                                OfflineStatusBanner(isOnline = isOnline)
+                            }
+                        },
+                        bottomBar = {
+                            if (!useNavigationRail) {
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 8.dp,
+                                    modifier = Modifier.testTag("bottom_navigation_bar")
+                                ) {
+                                    tabs.forEach { tab ->
+                                        NavigationBarItem(
+                                            selected = selectedTab == tab.index,
+                                            onClick = {
+                                                if (tab.index == 1) {
+                                                    coursesViewModel.clearSelectedCourse()
+                                                }
+                                                selectedTab = tab.index
+                                            },
+                                            modifier = Modifier.testTag("nav_tab_${tab.label.lowercase()}"),
+                                            icon = {
+                                                if (tab.index == 2 && liveEventsCount > 0) {
+                                                    BadgedBox(badge = { Badge { Text("$liveEventsCount") } }) {
+                                                        Icon(imageVector = tab.icon, contentDescription = tab.label)
+                                                    }
+                                                } else {
+                                                    Icon(imageVector = tab.icon, contentDescription = tab.label)
+                                                }
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = tab.label,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (selectedTab == tab.index) FontWeight.Bold else FontWeight.Normal,
+                                                    maxLines = 1
+                                                )
+                                            },
+                                            colors = NavigationBarItemDefaults.colors(selectedIconColor = BackpackPrimaryBlue)
+                                        )
                                     }
                                 }
-
-                                IconButton(
-                                    onClick = { showHamburgerDrawer = true },
-                                    modifier = Modifier.testTag("hamburger_menu_button")
-                                ) {
-                                    Icon(imageVector = Icons.Default.Menu, contentDescription = "Open Menu")
-                                }
-                            },
-                            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
-                        )
-                    },
-                    bottomBar = {
-                        val liveEventsCount = visibleAppEvents.count { it.liveSessionActive }
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 8.dp,
-                            modifier = Modifier.testTag("bottom_navigation_bar")
-                        ) {
-                            tabs.forEach { tab ->
-                                NavigationBarItem(
-                                    selected = selectedTab == tab.index,
-                                    onClick = {
-                                        if (tab.index == 1) {
-                                            coursesViewModel.clearSelectedCourse()
-                                        }
-                                        selectedTab = tab.index
-                                    },
-                                    modifier = Modifier.testTag("nav_tab_${tab.label.lowercase()}"),
-                                    icon = {
-                                        if (tab.index == 2 && liveEventsCount > 0) {
-                                            BadgedBox(badge = { Badge { Text("$liveEventsCount") } }) {
-                                                Icon(imageVector = tab.icon, contentDescription = tab.label)
-                                            }
-                                        } else {
-                                            Icon(imageVector = tab.icon, contentDescription = tab.label)
-                                        }
-                                    },
-                                    label = {
-                                        Text(
-                                            text = tab.label,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (selectedTab == tab.index) FontWeight.Bold else FontWeight.Normal,
-                                            maxLines = 1
-                                        )
-                                    },
-                                    colors = NavigationBarItemDefaults.colors(selectedIconColor = BackpackPrimaryBlue)
-                                )
                             }
                         }
-                    }
-                ) { innerPadding ->
-                    Box(modifier = Modifier.padding(innerPadding)) {
-                        when (selectedTab) {
-                            0 -> HomeScreen(
-                                viewModel = homeViewModel,
-                                userProfile = userProfile,
-                                isDarkMode = isDarkMode,
-                                onToggleTheme = onToggleTheme,
-                                onNavigateToCourses = {
-                                    coursesViewModel.clearSelectedCourse()
-                                    selectedTab = 1
-                                },
-                                onOpenCourse = { course ->
-                                    coursesViewModel.selectCourse(course)
-                                    selectedTab = 1
-                                },
-                                onOpenCourseTab = { course, tabLabel ->
-                                    coursesViewModel.selectCourse(course, tabLabel)
-                                    selectedTab = 1
-                                },
-                                onOpenAttendanceHub = {
-                                    currentSubScreen = "attendance"
-                                }
-                            )
-                            1 -> CoursesScreen(
-                                viewModel = coursesViewModel,
-                                userProfile = userProfile,
-                                onStartLiveClass = { course, existing ->
-                                    WebPortalLauncher.openLiveClassInBrowser(context, course.id, existing?.id)
-                                },
-                                onJoinLiveCall = { session ->
-                                    if (!session.eventId.isNullOrBlank()) {
-                                        activeLiveCall = session
-                                    } else if (!session.courseId.isNullOrBlank()) {
-                                        WebPortalLauncher.openLiveClassInBrowser(context, session.courseId, session.scheduleEventId)
+                    ) { innerPadding ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                        ) {
+                            if (useNavigationRail) {
+                                NavigationRail(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.testTag("adaptive_navigation_rail")
+                                ) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    tabs.forEach { tab ->
+                                        NavigationRailItem(
+                                            selected = selectedTab == tab.index,
+                                            onClick = {
+                                                if (tab.index == 1) {
+                                                    coursesViewModel.clearSelectedCourse()
+                                                }
+                                                selectedTab = tab.index
+                                            },
+                                            icon = {
+                                                if (tab.index == 2 && liveEventsCount > 0) {
+                                                    BadgedBox(badge = { Badge { Text("$liveEventsCount") } }) {
+                                                        Icon(imageVector = tab.icon, contentDescription = tab.label)
+                                                    }
+                                                } else {
+                                                    Icon(imageVector = tab.icon, contentDescription = tab.label)
+                                                }
+                                            },
+                                            label = { Text(tab.label, fontSize = 11.sp) },
+                                            colors = NavigationRailItemDefaults.colors(selectedIconColor = BackpackPrimaryBlue)
+                                        )
                                     }
                                 }
-                            )
-                            2 -> EventsScreen(
-                                viewModel = eventsViewModel,
-                                onJoinLiveCall = { session -> activeLiveCall = session },
-                                onNavigateBack = { selectedTab = 0 },
-                                isEmbeddedTab = true
-                            )
-                            3 -> JournalScreen(
-                                viewModel = journalViewModel,
-                                onNavigateBack = { selectedTab = 0 },
-                                isEmbeddedTab = true
-                            )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .widthIn(max = 920.dp)
+                                ) {
+                                    when (selectedTab) {
+                                        0 -> HomeScreen(
+                                            viewModel = homeViewModel,
+                                            userProfile = userProfile,
+                                            isDarkMode = isDarkMode,
+                                            onToggleTheme = onToggleTheme,
+                                            onNavigateToCourses = {
+                                                coursesViewModel.clearSelectedCourse()
+                                                selectedTab = 1
+                                            },
+                                            onOpenCourse = { course ->
+                                                coursesViewModel.selectCourse(course)
+                                                selectedTab = 1
+                                            },
+                                            onOpenCourseTab = { course, tabLabel ->
+                                                coursesViewModel.selectCourse(course, tabLabel)
+                                                selectedTab = 1
+                                            },
+                                            onOpenAttendanceHub = {
+                                                currentSubScreen = "attendance"
+                                            }
+                                        )
+                                        1 -> CoursesScreen(
+                                            viewModel = coursesViewModel,
+                                            userProfile = userProfile,
+                                            onStartLiveClass = { course, existing ->
+                                                WebPortalLauncher.openLiveClassInBrowser(context, course.id, existing?.id)
+                                            },
+                                            onJoinLiveCall = { session ->
+                                                if (!session.eventId.isNullOrBlank()) {
+                                                    pendingGreenRoomCall = session
+                                                } else if (!session.courseId.isNullOrBlank()) {
+                                                    WebPortalLauncher.openLiveClassInBrowser(context, session.courseId, session.scheduleEventId)
+                                                }
+                                            }
+                                        )
+                                        2 -> EventsScreen(
+                                            viewModel = eventsViewModel,
+                                            onJoinLiveCall = { session -> pendingGreenRoomCall = session },
+                                            onNavigateBack = { selectedTab = 0 },
+                                            isEmbeddedTab = true,
+                                            initialSelectedEventId = pendingOpenEventId,
+                                            onInitialEventHandled = { pendingOpenEventId = null }
+                                        )
+                                        3 -> JournalScreen(
+                                            viewModel = journalViewModel,
+                                            onNavigateBack = { selectedTab = 0 },
+                                            isEmbeddedTab = true,
+                                            initialSelectedPostId = pendingOpenPostId,
+                                            onInitialPostHandled = { pendingOpenPostId = null }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -690,10 +787,21 @@ fun MainScreen(
                                 }
                             )
 
+                            // Local App Preferences & Biometric Security
+                            NavigationMenuItem(
+                                icon = Icons.Default.Tune,
+                                label = "App Preferences & Security",
+                                testTag = "drawer_app_preferences_item",
+                                onClick = {
+                                    showHamburgerDrawer = false
+                                    showPreferencesSheet = true
+                                }
+                            )
+
                             // All roles: Settings (Web Navbar.tsx line 499-507)
                             NavigationMenuItem(
                                 icon = Icons.Default.Settings,
-                                label = "Settings",
+                                label = "Account Settings (Web)",
                                 testTag = "drawer_settings_item",
                                 onClick = {
                                     showHamburgerDrawer = false
@@ -848,6 +956,79 @@ fun MainScreen(
                     }
                 },
                 modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
+
+        // Global Quick Search Overlay (zero extra Firestore queries)
+        if (showGlobalSearch) {
+            GlobalSearchOverlay(
+                courses = roleCourses.ifEmpty { allCourses },
+                events = visibleAppEvents,
+                scheduleEvents = allScheduleEvents,
+                journalPosts = visibleJournalPosts,
+                recentSearches = preferences.recentSearches,
+                onSaveRecentSearch = { q -> preferencesStore?.addRecentSearch(q) },
+                onClearRecentSearches = { preferencesStore?.clearRecentSearches() },
+                onSelectCourse = { course ->
+                    showGlobalSearch = false
+                    currentSubScreen = null
+                    coursesViewModel.selectCourse(course)
+                    selectedTab = 1
+                },
+                onSelectEvent = { evt ->
+                    showGlobalSearch = false
+                    currentSubScreen = null
+                    pendingOpenEventId = evt.id
+                    selectedTab = 2
+                },
+                onSelectScheduleClass = { sched ->
+                    showGlobalSearch = false
+                    currentSubScreen = null
+                    val matched = allCourses.firstOrNull { it.id == sched.courseId }
+                    if (matched != null) {
+                        coursesViewModel.selectCourse(matched, "Timetable")
+                        selectedTab = 1
+                    } else {
+                        selectedTab = 0
+                    }
+                },
+                onSelectJournalPost = { post ->
+                    showGlobalSearch = false
+                    currentSubScreen = null
+                    pendingOpenPostId = post.id
+                    selectedTab = 3
+                },
+                onDismiss = { showGlobalSearch = false }
+            )
+        }
+
+        // Pre-Join Live Call Green Room Modal
+        pendingGreenRoomCall?.let { pendingSession ->
+            LiveCallGreenRoomDialog(
+                session = pendingSession,
+                initialMicOn = preferences.defaultJoinMicOn,
+                initialCamOn = preferences.defaultJoinCamOn,
+                onConfirmJoin = { updatedSession, micOn, camOn ->
+                    preferencesStore?.setDefaultCallMedia(micOn, camOn)
+                    activeCallInitialMicOn = micOn
+                    activeCallInitialCamOn = camOn
+                    pendingGreenRoomCall = null
+                    activeLiveCall = updatedSession
+                },
+                onDismiss = { pendingGreenRoomCall = null }
+            )
+        }
+
+        // Local App Preferences & Biometric Security Sheet
+        if (showPreferencesSheet) {
+            AppPreferencesSheet(
+                preferences = preferences,
+                onSelectThemeMode = { mode -> preferencesStore?.setThemeMode(mode) },
+                onSelectFontScale = { scale -> preferencesStore?.setFontScale(scale) },
+                onToggleCompactDensity = { compact -> preferencesStore?.setCompactDensity(compact) },
+                onToggleBiometricLock = { enabled -> preferencesStore?.setBiometricLockEnabled(enabled) },
+                onUpdateDefaultCallMedia = { mic, cam -> preferencesStore?.setDefaultCallMedia(mic, cam) },
+                onDismiss = { showPreferencesSheet = false }
             )
         }
     }

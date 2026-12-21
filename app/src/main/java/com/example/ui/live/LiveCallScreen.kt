@@ -73,6 +73,10 @@ fun LiveCallScreen(
     viewModel: LiveCallViewModel,
     activeEvent: AppEvent? = null,
     scheduleOwnerDocId: String? = null,
+    initialMicOn: Boolean = true,
+    initialCamOn: Boolean = true,
+    isInPipMode: Boolean = false,
+    onEnterPip: (() -> Unit)? = null,
     onAdmitWaitingUser: ((AppEvent, String) -> Unit)? = null,
     onAdmitAllWaiting: ((AppEvent) -> Unit)? = null,
     onRejectWaitingUser: ((AppEvent, String) -> Unit)? = null,
@@ -114,7 +118,9 @@ fun LiveCallScreen(
         viewModel.joinSession(
             session = session,
             hasAudioPermission = audioOk,
-            hasCameraPermission = camOk
+            hasCameraPermission = camOk,
+            joinWithMicOn = initialMicOn,
+            joinWithCamOn = initialCamOn
         )
     }
 
@@ -137,7 +143,13 @@ fun LiveCallScreen(
                 context, Manifest.permission.CAMERA
             ) == PackageManager.PERMISSION_GRANTED
             if (hasAudio && hasCamera) {
-                viewModel.joinSession(session, hasAudioPermission = true, hasCameraPermission = true)
+                viewModel.joinSession(
+                    session = session,
+                    hasAudioPermission = true,
+                    hasCameraPermission = true,
+                    joinWithMicOn = initialMicOn,
+                    joinWithCamOn = initialCamOn
+                )
             } else {
                 mediaPermissionLauncher.launch(
                     arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
@@ -179,6 +191,41 @@ fun LiveCallScreen(
     }
     val raisedHandCount = remember(participants, raisedHands) {
         participants.count { it.isHandRaised }
+    }
+
+    // Picture-in-Picture minimal video-only stage
+    if (isInPipMode) {
+        val room = viewModel.currentRoom()
+        val spotlight = screenSharer
+            ?: participants.firstOrNull { !it.isLocal && it.isSpeaking }
+            ?: participants.firstOrNull { !it.isLocal }
+            ?: participants.firstOrNull()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(BackpackDarkBg)
+                .testTag("live_call_pip_stage"),
+            contentAlignment = Alignment.Center
+        ) {
+            if (screenSharer?.screenShareTrack != null && room != null) {
+                LiveKitVideoSurface(
+                    room = room,
+                    videoTrack = screenSharer.screenShareTrack,
+                    isScreenShare = true,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (spotlight != null) {
+                ParticipantTile(
+                    participant = spotlight,
+                    room = room,
+                    compact = true,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                CircularProgressIndicator(color = BackpackPrimaryBrightBlue, modifier = Modifier.size(28.dp))
+            }
+        }
+        return
     }
 
     Box(
@@ -303,6 +350,18 @@ fun LiveCallScreen(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onEnterPip != null) {
+                            IconButton(
+                                onClick = onEnterPip,
+                                modifier = Modifier.testTag("live_call_pip_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PictureInPictureAlt,
+                                    contentDescription = "Picture in Picture",
+                                    tint = BackpackDarkTextMain
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = { viewModel.toggleSpeaker() },
                             modifier = Modifier.testTag("live_call_speaker_btn")

@@ -43,6 +43,9 @@ class JournalViewModel(application: Application) : AndroidViewModel(application)
     private val _feedback = MutableStateFlow<String?>(null)
     val feedback: StateFlow<String?> = _feedback
 
+    private val _isLoaded = MutableStateFlow(false)
+    val isLoaded: StateFlow<Boolean> = _isLoaded
+
     init {
         observeData()
     }
@@ -58,6 +61,7 @@ class JournalViewModel(application: Application) : AndroidViewModel(application)
                 .collectLatest { (posts, profile, snap) ->
                     _userProfile.value = profile
                     recompute(posts, profile, snap)
+                    _isLoaded.value = true
                 }
         }
     }

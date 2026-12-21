@@ -102,10 +102,7 @@ fun StudentDashboardView(
     }
 
     val openWebPortal: (String) -> Unit = { path ->
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://backpack-edu.com$path"))
-            context.startActivity(intent)
-        }
+        com.example.util.WebPortalLauncher.openUrlInBrowser(context, "https://backpack-edu.com$path")
     }
 
     LazyColumn(

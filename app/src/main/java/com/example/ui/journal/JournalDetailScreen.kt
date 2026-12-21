@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.sharing.CalendarAndShareHelper
 import com.example.data.model.*
 import com.example.ui.courses.BackpackImagePreview
 import com.example.ui.theme.BackpackPrimaryBlue
@@ -73,17 +74,7 @@ fun JournalDetailScreen(
                         IconButton(
                             onClick = {
                                 onShareRecorded()
-                                val shareText = buildString {
-                                    post.title?.ifBlank { null }?.let { append("$it\n\n") }
-                                    append(cleanBody.take(180))
-                                    append("\n\nRead on Backpack: https://backpack-edu.com/blog/${post.id}")
-                                }
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, post.title ?: "Backpack Journal")
-                                    putExtra(Intent.EXTRA_TEXT, shareText)
-                                }
-                                runCatching { context.startActivity(Intent.createChooser(intent, "Share Journal Entry")) }
+                                CalendarAndShareHelper.shareJournalPost(context, post)
                             },
                             modifier = Modifier.testTag("journal_detail_share_btn")
                         ) {

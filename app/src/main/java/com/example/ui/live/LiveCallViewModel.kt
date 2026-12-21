@@ -184,7 +184,9 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
     fun joinSession(
         session: LiveCallSession,
         hasAudioPermission: Boolean,
-        hasCameraPermission: Boolean
+        hasCameraPermission: Boolean,
+        joinWithMicOn: Boolean = true,
+        joinWithCamOn: Boolean = true
     ) {
         if (_session.value?.roomName == session.roomName && _uiState.value is LiveCallUiState.Connected) {
             return
@@ -250,14 +252,14 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                 applySpeakerRouting(true)
                 _isSpeakerOn.value = true
 
-                if (hasAudioPermission) {
+                if (hasAudioPermission && joinWithMicOn) {
                     runCatching { lkRoom.localParticipant.setMicrophoneEnabled(true) }
                         .onSuccess { _isMicEnabled.value = true }
                 } else {
                     _isMicEnabled.value = false
                 }
 
-                if (hasCameraPermission) {
+                if (hasCameraPermission && joinWithCamOn) {
                     runCatching { lkRoom.localParticipant.setCameraEnabled(true) }
                         .onSuccess { _isCameraEnabled.value = true }
                 } else {
