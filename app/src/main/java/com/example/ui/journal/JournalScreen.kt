@@ -25,6 +25,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalView
+import com.example.core.offline.OfflineArticleItem
+import com.example.core.offline.OfflineReadingCache
+import com.example.core.preferences.AppPreferencesStore
+import com.example.core.ui.BackpackHaptics
 import com.example.core.ui.BackpackPullToRefreshBox
 import com.example.core.ui.CardListSkeletonLoader
 import com.example.data.model.*
@@ -45,6 +50,9 @@ fun JournalScreen(
     onInitialPostHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val prefsStore = remember(context) { AppPreferencesStore.getInstance(context) }
+    val appPrefs by prefsStore.preferences.collectAsStateWithLifecycle()
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val visiblePosts by viewModel.visiblePosts.collectAsStateWithLifecycle()
     val manageableOrgs by viewModel.manageableOrgs.collectAsStateWithLifecycle()
@@ -349,11 +357,41 @@ fun JournalScreen(
                 ) {
                     items(filteredPosts, key = { it.id }) { post ->
                         val hasLiked = uid.isNotBlank() && uid in post.likes
+                        val isSaved = post.id in appPrefs.bookmarkedJournalIds
                         JournalPostCard(
                             post = post,
                             hasLiked = hasLiked,
+                            isBookmarked = isSaved,
                             onClick = { selectedPostId = post.id },
-                            onToggleLike = { viewModel.toggleLike(post) },
+                            onToggleLike = {
+                                BackpackHaptics.lightTap(view)
+                                viewModel.toggleLike(post)
+                            },
+                            onToggleBookmark = {
+                                BackpackHaptics.toggle(view)
+                                val nowSaved = !isSaved
+                                prefsStore.toggleJournalBookmark(post.id)
+                                if (nowSaved) {
+                                    OfflineReadingCache.saveItem(
+                                        context,
+                                        OfflineArticleItem(
+                                            id = post.id,
+                                            type = "journal",
+                                            title = post.title?.ifBlank { null } ?: "Backpack Journal Story",
+                                            subtitle = "By ${post.authorName} • ${post.category ?: "General"}",
+                                            body = LiveClassHelpers.stripHtmlToPlainText(post.content),
+                                            savedAtMs = System.currentTimeMillis()
+                                        )
+                                    )
+                                } else {
+                                    OfflineReadingCache.removeItem(context, post.id, "journal")
+                                }
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        if (nowSaved) "Saved to Bookmarks & Offline Reader" else "Removed from Saved"
+                                    )
+                                }
+                            },
                             onShare = {
                                 viewModel.recordShare(post.id)
                                 com.example.core.sharing.CalendarAndShareHelper.shareJournalPost(context, post)
@@ -371,8 +409,10 @@ fun JournalScreen(
 private fun JournalPostCard(
     post: JournalPost,
     hasLiked: Boolean,
+    isBookmarked: Boolean,
     onClick: () -> Unit,
     onToggleLike: () -> Unit,
+    onToggleBookmark: () -> Unit,
     onShare: () -> Unit
 ) {
     val snippet = remember(post.content) { LiveClassHelpers.stripHtmlToPlainText(post.content) }
@@ -528,14 +568,27 @@ private fun JournalPostCard(
                         }
                     }
 
-                    if (post.isApproved) {
-                        TextButton(
-                            onClick = onShare,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onToggleBookmark,
+                            modifier = Modifier.testTag("journal_bookmark_${post.id}")
                         ) {
-                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Share", fontSize = 12.sp)
+                            Icon(
+                                imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = if (isBookmarked) "Remove bookmark" else "Save for offline reading",
+                                tint = if (isBookmarked) BackpackPrimaryBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        if (post.isApproved) {
+                            TextButton(
+                                onClick = onShare,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Share", fontSize = 12.sp)
+                            }
                         }
                     }
                 }

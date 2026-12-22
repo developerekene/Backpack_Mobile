@@ -65,8 +65,11 @@ fun StudentDashboardView(
     onOpenAllEvents: () -> Unit = {},
     onCastPollVote: (PlatformPoll, List<String>, Int?) -> Unit = { _, _, _ -> },
     onSharePoll: (PlatformPoll) -> Unit = {},
+    onTogglePollBookmark: (PlatformPoll) -> Unit = {},
     onOpenJournalPost: (JournalPost) -> Unit = {},
-    onOpenAllJournal: () -> Unit = {}
+    onToggleJournalBookmark: (JournalPost) -> Unit = {},
+    onOpenAllJournal: () -> Unit = {},
+    onUpdateWeeklyGoalMinutes: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val orgsById = remember(organizations) { organizations.associateBy { it.id } }
@@ -274,6 +277,15 @@ fun StudentDashboardView(
             }
         }
 
+        // Smart Study Streak & Weekly Goal Ring
+        item(key = "student_study_streak_goal") {
+            StudyStreakGoalCard(
+                userProgressList = userProgressList,
+                submissions = submissions,
+                onUpdateGoalMinutes = onUpdateWeeklyGoalMinutes
+            )
+        }
+
         // Events Happening Now, Top 3 Latest Polls, and Top 3 Latest Published Journal Posts
         dashboardHighlightsSections(
             liveEventsNow = liveEventsNow,
@@ -285,7 +297,9 @@ fun StudentDashboardView(
             onOpenAllEvents = onOpenAllEvents,
             onCastPollVote = onCastPollVote,
             onSharePoll = onSharePoll,
+            onTogglePollBookmark = onTogglePollBookmark,
             onOpenJournalPost = onOpenJournalPost,
+            onToggleJournalBookmark = onToggleJournalBookmark,
             onOpenAllJournal = onOpenAllJournal
         )
 

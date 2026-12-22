@@ -29,6 +29,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.platform.LocalView
+import com.example.core.preferences.AppPreferencesStore
+import com.example.core.ui.BackpackHaptics
 import com.example.core.ui.BackpackPullToRefreshBox
 import com.example.core.ui.CardListSkeletonLoader
 import com.example.data.model.*
@@ -47,6 +53,9 @@ fun PollsScreen(
     onInitialPollHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val prefsStore = remember(context) { AppPreferencesStore.getInstance(context) }
+    val appPrefs by prefsStore.preferences.collectAsStateWithLifecycle()
     val visiblePolls by viewModel.visiblePolls.collectAsStateWithLifecycle()
     val allPolls by viewModel.allPolls.collectAsStateWithLifecycle()
     val myVotes by viewModel.myVotes.collectAsStateWithLifecycle()
@@ -55,11 +64,14 @@ fun PollsScreen(
     val isLoaded by viewModel.isLoaded.collectAsStateWithLifecycle()
     val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
     val actionMessage by viewModel.actionMessage.collectAsStateWithLifecycle()
+    val pollVoters by viewModel.pollVoters.collectAsStateWithLifecycle()
+    val isLoadingVoters by viewModel.isLoadingVoters.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("all") } // all | open | mine
     var pinnedPollId by remember { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var votersPoll by remember { mutableStateOf<PlatformPoll?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -268,6 +280,17 @@ fun PollsScreen(
                                 existingVote = existingVote,
                                 canManage = canManage,
                                 isSubmitting = isSubmitting,
+                                isBookmarked = poll.id in appPrefs.bookmarkedPollIds,
+                                onToggleBookmark = {
+                                    BackpackHaptics.toggle(view)
+                                    prefsStore.togglePollBookmark(poll.id)
+                                },
+                                onViewVoters = if (canManage) {
+                                    {
+                                        votersPoll = poll
+                                        viewModel.loadPollVoters(poll.id)
+                                    }
+                                } else null,
                                 onCastVote = { optIds, rating ->
                                     viewModel.castVote(poll, optIds, rating)
                                 },
@@ -307,6 +330,18 @@ fun PollsScreen(
             }
         )
     }
+
+    votersPoll?.let { target ->
+        PollVotersBreakdownSheet(
+            poll = target,
+            voters = pollVoters,
+            isLoading = isLoadingVoters,
+            onDismiss = {
+                votersPoll = null
+                viewModel.clearPollVoters()
+            }
+        )
+    }
 }
 
 @Composable
@@ -319,8 +354,12 @@ fun PlatformPollCardView(
     onToggleClose: () -> Unit,
     onDelete: () -> Unit,
     onShare: () -> Unit,
-    darkSurface: Boolean = false
+    darkSurface: Boolean = false,
+    isBookmarked: Boolean = false,
+    onToggleBookmark: (() -> Unit)? = null,
+    onViewVoters: (() -> Unit)? = null
 ) {
+    val view = LocalView.current
     val isClosed = PollHelpers.isPollClosed(poll)
     val hasVoted = existingVote != null && existingVote.optionIds.isNotEmpty()
     val showResults = PollHelpers.shouldShowResults(poll, hasVoted, canManage)
@@ -403,16 +442,37 @@ fun PlatformPollCardView(
                     }
                 }
 
-                IconButton(
-                    onClick = onShare,
-                    modifier = Modifier.testTag("poll_share_${poll.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = "Share poll",
-                        tint = mutedColor,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onToggleBookmark != null) {
+                        IconButton(
+                            onClick = {
+                                BackpackHaptics.toggle(view)
+                                onToggleBookmark()
+                            },
+                            modifier = Modifier.testTag("poll_bookmark_${poll.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = if (isBookmarked) "Remove poll bookmark" else "Bookmark poll",
+                                tint = if (isBookmarked) BackpackPrimaryBlue else mutedColor,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            BackpackHaptics.lightTap(view)
+                            onShare()
+                        },
+                        modifier = Modifier.testTag("poll_share_${poll.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Share poll",
+                            tint = mutedColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
@@ -449,12 +509,19 @@ fun PlatformPollCardView(
                         0
                     }
 
+                    val animatedFraction by animateFloatAsState(
+                        targetValue = pct / 100f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "poll_bar_${opt.id}"
+                    )
+
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable(enabled = canEditVote && !isSubmitting) {
                                 if (poll.format == "multiple_choice") {
+                                    BackpackHaptics.lightTap(view)
                                     val maxSel = poll.maxSelections ?: poll.options.size
                                     selectedOptionIds = if (isSelected) {
                                         selectedOptionIds - opt.id
@@ -464,6 +531,7 @@ fun PlatformPollCardView(
                                         selectedOptionIds
                                     }
                                 } else {
+                                    BackpackHaptics.confirm(view)
                                     selectedOptionIds = listOf(opt.id)
                                     val ratingVal = if (poll.format == "rating") idx + 1 else null
                                     onCastVote(listOf(opt.id), ratingVal)
@@ -534,7 +602,7 @@ fun PlatformPollCardView(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxWidth(pct / 100f)
+                                            .fillMaxWidth(animatedFraction.coerceIn(0f, 1f))
                                             .fillMaxHeight()
                                             .clip(CircleShape)
                                             .background(if (isSelected) BackpackPrimaryBlue else BackpackPrimaryBlue.copy(alpha = 0.6f))
@@ -548,7 +616,10 @@ fun PlatformPollCardView(
 
             if (poll.format == "multiple_choice" && canEditVote) {
                 Button(
-                    onClick = { onCastVote(selectedOptionIds, null) },
+                    onClick = {
+                        BackpackHaptics.confirm(view)
+                        onCastVote(selectedOptionIds, null)
+                    },
                     enabled = selectedOptionIds.isNotEmpty() && !isSubmitting,
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = BackpackPrimaryBlue),
@@ -573,7 +644,29 @@ fun PlatformPollCardView(
                 )
 
                 if (canManage) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (onViewVoters != null) {
+                            TextButton(
+                                onClick = {
+                                    BackpackHaptics.lightTap(view)
+                                    onViewVoters()
+                                },
+                                modifier = Modifier.testTag("poll_voters_${poll.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PeopleOutline,
+                                    contentDescription = null,
+                                    tint = BackpackPrimaryBlue,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "Voters",
+                                    fontSize = 12.sp,
+                                    color = BackpackPrimaryBlue
+                                )
+                            }
+                        }
                         TextButton(onClick = onToggleClose) {
                             Text(
                                 text = if (isClosed) "Reopen" else "Close",

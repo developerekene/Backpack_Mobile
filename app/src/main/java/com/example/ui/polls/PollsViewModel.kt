@@ -48,6 +48,12 @@ class PollsViewModel(application: Application) : AndroidViewModel(application) {
     private val _isSubmitting = MutableStateFlow(false)
     val isSubmitting: StateFlow<Boolean> = _isSubmitting
 
+    private val _pollVoters = MutableStateFlow<List<PollVoteRecord>>(emptyList())
+    val pollVoters: StateFlow<List<PollVoteRecord>> = _pollVoters
+
+    private val _isLoadingVoters = MutableStateFlow(false)
+    val isLoadingVoters: StateFlow<Boolean> = _isLoadingVoters
+
     val visiblePolls: StateFlow<List<PlatformPoll>> = combine(
         _allPolls,
         _userProfile,
@@ -215,6 +221,19 @@ class PollsViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             pollsRepo.recordShare(pollId)
         }
+    }
+
+    fun loadPollVoters(pollId: String) {
+        viewModelScope.launch {
+            _isLoadingVoters.value = true
+            _pollVoters.value = pollsRepo.fetchAllVotesForPoll(pollId)
+            _isLoadingVoters.value = false
+        }
+    }
+
+    fun clearPollVoters() {
+        _pollVoters.value = emptyList()
+        _isLoadingVoters.value = false
     }
 
     fun clearMessage() {

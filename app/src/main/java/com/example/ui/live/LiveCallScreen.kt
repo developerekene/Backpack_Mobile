@@ -69,6 +69,7 @@ fun LiveCallScreen(
     onExitCall: () -> Unit
 ) {
     val context = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
     val uiState by viewModel.uiState.collectAsState()
     val participants by viewModel.participants.collectAsState()
     val isMicEnabled by viewModel.isMicEnabled.collectAsState()
@@ -441,7 +442,23 @@ fun LiveCallScreen(
                             }
                         }
                         IconButton(
-                            onClick = { viewModel.toggleSpeaker() },
+                            onClick = {
+                                com.example.core.ui.BackpackHaptics.toggle(view)
+                                viewModel.toggleAudioOnlyMode()
+                            },
+                            modifier = Modifier.testTag("live_call_audio_only_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (isAudioOnlyMode) Icons.Default.DataSaverOn else Icons.Default.Headphones,
+                                contentDescription = if (isAudioOnlyMode) "Disable Audio-Only Data Saver" else "Enable Audio-Only Data Saver",
+                                tint = if (isAudioOnlyMode) BackpackSkyAccent else BackpackDarkTextMain
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                com.example.core.ui.BackpackHaptics.toggle(view)
+                                viewModel.toggleSpeaker()
+                            },
                             modifier = Modifier.testTag("live_call_speaker_btn")
                         ) {
                             Icon(
@@ -749,8 +766,14 @@ fun LiveCallScreen(
                     EmojiReactionPickerBar(
                         visible = showReactionPicker,
                         isHandRaised = isHandRaised,
-                        onToggleHandRaise = { viewModel.toggleHandRaise() },
-                        onSelectEmoji = { emoji -> viewModel.sendReaction(emoji) },
+                        onToggleHandRaise = {
+                            com.example.core.ui.BackpackHaptics.confirm(view)
+                            viewModel.toggleHandRaise()
+                        },
+                        onSelectEmoji = { emoji ->
+                            com.example.core.ui.BackpackHaptics.lightTap(view)
+                            viewModel.sendReaction(emoji)
+                        },
                         onDismiss = { showReactionPicker = false }
                     )
                 }
@@ -783,7 +806,10 @@ fun LiveCallScreen(
                         containerColor = if (isMicEnabled) BackpackDarkSurface else BackpackStatusRed,
                         borderColor = if (isMicEnabled) BackpackPrimaryBrightBlue.copy(alpha = 0.45f) else Color.Transparent,
                         testTag = "live_call_mic_btn",
-                        onClick = { viewModel.toggleMicrophone() }
+                        onClick = {
+                            com.example.core.ui.BackpackHaptics.toggle(view)
+                            viewModel.toggleMicrophone()
+                        }
                     )
 
                     FloatingDockButton(
@@ -797,7 +823,10 @@ fun LiveCallScreen(
                         contentColor = if (isAudioOnlyMode) BackpackDarkTextMuted else Color.White,
                         borderColor = if (isCameraEnabled && !isAudioOnlyMode) BackpackPrimaryBrightBlue.copy(alpha = 0.45f) else Color.Transparent,
                         testTag = "live_call_camera_btn",
-                        onClick = { viewModel.toggleCamera() }
+                        onClick = {
+                            com.example.core.ui.BackpackHaptics.toggle(view)
+                            viewModel.toggleCamera()
+                        }
                     )
 
                     FloatingDockButton(

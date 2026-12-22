@@ -32,6 +32,8 @@ fun AppPreferencesSheet(
     onToggleCompactDensity: (Boolean) -> Unit,
     onToggleBiometricLock: (Boolean) -> Unit,
     onUpdateDefaultCallMedia: (micOn: Boolean, camOn: Boolean) -> Unit,
+    onUpdateQuietHours: (enabled: Boolean, startHour: Int, endHour: Int) -> Unit = { _, _, _ -> },
+    onUpdateNotificationCategories: (liveEvents: Boolean, polls: Boolean, journal: Boolean, courseDeadlines: Boolean) -> Unit = { _, _, _, _ -> },
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -160,6 +162,85 @@ fun AppPreferencesSheet(
 
             HorizontalDivider()
 
+            // Smart Notifications & Quiet Hours
+            Text("Smart Notifications & Quiet Hours", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            PreferenceToggleRow(
+                icon = Icons.Default.Bedtime,
+                title = "Quiet Hours",
+                subtitle = "Silence alerts from ${formatHourLabel(preferences.quietStartHour)} to ${formatHourLabel(preferences.quietEndHour)}",
+                checked = preferences.quietHoursEnabled,
+                testTag = "prefs_quiet_hours_switch",
+                onCheckedChange = { enabled ->
+                    onUpdateQuietHours(enabled, preferences.quietStartHour, preferences.quietEndHour)
+                }
+            )
+            if (preferences.quietHoursEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val presets = listOf(
+                        Triple(22, 7, "10 PM – 7 AM"),
+                        Triple(23, 6, "11 PM – 6 AM"),
+                        Triple(21, 8, "9 PM – 8 AM")
+                    )
+                    presets.forEach { (start, end, label) ->
+                        val isSelected = preferences.quietStartHour == start && preferences.quietEndHour == end
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onUpdateQuietHours(true, start, end) },
+                            label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("prefs_quiet_preset_${start}_${end}")
+                        )
+                    }
+                }
+            }
+            PreferenceToggleRow(
+                icon = Icons.Default.Videocam,
+                title = "Live Events Alerts",
+                subtitle = "Notify when campus events go live",
+                checked = preferences.notifyLiveEvents,
+                testTag = "prefs_notify_events_switch",
+                onCheckedChange = {
+                    onUpdateNotificationCategories(it, preferences.notifyPolls, preferences.notifyJournal, preferences.notifyCourseDeadlines)
+                }
+            )
+            PreferenceToggleRow(
+                icon = Icons.Default.Poll,
+                title = "Polls Alerts",
+                subtitle = "Notify on new community & class polls",
+                checked = preferences.notifyPolls,
+                testTag = "prefs_notify_polls_switch",
+                onCheckedChange = {
+                    onUpdateNotificationCategories(preferences.notifyLiveEvents, it, preferences.notifyJournal, preferences.notifyCourseDeadlines)
+                }
+            )
+            PreferenceToggleRow(
+                icon = Icons.Default.MenuBook,
+                title = "Journal Updates",
+                subtitle = "Notify on newly published Journal stories",
+                checked = preferences.notifyJournal,
+                testTag = "prefs_notify_journal_switch",
+                onCheckedChange = {
+                    onUpdateNotificationCategories(preferences.notifyLiveEvents, preferences.notifyPolls, it, preferences.notifyCourseDeadlines)
+                }
+            )
+            PreferenceToggleRow(
+                icon = Icons.Default.School,
+                title = "Course Deadlines & Classes",
+                subtitle = "Notify for schedules, grades & assignments",
+                checked = preferences.notifyCourseDeadlines,
+                testTag = "prefs_notify_courses_switch",
+                onCheckedChange = {
+                    onUpdateNotificationCategories(preferences.notifyLiveEvents, preferences.notifyPolls, preferences.notifyJournal, it)
+                }
+            )
+
+            HorizontalDivider()
+
             // Live Event Defaults
             Text("Live Event Call Defaults", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             PreferenceToggleRow(
@@ -223,6 +304,16 @@ fun AppPreferencesSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+}
+
+private fun formatHourLabel(hour24: Int): String {
+    val h = hour24.coerceIn(0, 23)
+    return when {
+        h == 0 -> "12 AM"
+        h < 12 -> "$h AM"
+        h == 12 -> "12 PM"
+        else -> "${h - 12} PM"
     }
 }
 

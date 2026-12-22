@@ -129,6 +129,31 @@ class PollsRepository(context: Context) {
         return result
     }
 
+    suspend fun fetchAllVotesForPoll(pollId: String): List<PollVoteRecord> {
+        if (pollId.isBlank()) return emptyList()
+        return runCatching {
+            val snap = pollDoc(pollId).collection("votes").get().await()
+            snap.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                val optIds = (data["optionIds"] as? List<*>)
+                    ?.mapNotNull { it?.toString()?.ifBlank { null } }
+                    ?: emptyList()
+                val vId = (data["voterId"] as? String).orEmpty().ifBlank { doc.id }
+                PollVoteRecord(
+                    id = (data["id"] as? String).orEmpty().ifBlank { doc.id },
+                    pollId = (data["pollId"] as? String).orEmpty().ifBlank { pollId },
+                    voterId = vId,
+                    voterName = (data["voterName"] as? String)?.trim()?.ifBlank { null },
+                    voterRole = (data["voterRole"] as? String)?.trim()?.ifBlank { null },
+                    optionIds = optIds,
+                    ratingValue = (data["ratingValue"] as? Number)?.toInt(),
+                    createdAt = (data["createdAt"] as? String).orEmpty(),
+                    updatedAt = data["updatedAt"] as? String
+                )
+            }.sortedByDescending { it.updatedAt ?: it.createdAt }
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun castVote(
         poll: PlatformPoll,
         selectedOptionIds: List<String>,

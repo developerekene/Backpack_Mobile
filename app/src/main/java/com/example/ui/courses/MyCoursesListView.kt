@@ -25,6 +25,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.offline.OfflineArticleItem
+import com.example.core.offline.OfflineReadingCache
+import com.example.core.preferences.AppPreferencesStore
+import com.example.core.ui.BackpackHaptics
 import com.example.data.model.*
 import com.example.ui.theme.BackpackPrimaryBlue
 import com.example.ui.theme.BackpackStatusGreen
@@ -53,10 +59,50 @@ fun MyCoursesListView(
     onOpenCourse: (CourseItem) -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val prefsStore = remember(context) { AppPreferencesStore.getInstance(context) }
+    val appPrefs by prefsStore.preferences.collectAsStateWithLifecycle()
     val roleCategory = when (userProfile?.userRole) {
         UserRole.ORGANISATION -> "managing"
         UserRole.INSTRUCTOR -> "instructor"
         else -> "student"
+    }
+
+    val toggleCourseBookmarkAndOffline: (CourseItem) -> Unit = { course ->
+        BackpackHaptics.toggle(view)
+        val wasSaved = course.id in appPrefs.bookmarkedCourseIds
+        prefsStore.toggleCourseBookmark(course.id)
+        if (!wasSaved) {
+            val syllabusBody = buildString {
+                if (course.description.isNotBlank()) {
+                    append(course.description.trim())
+                    append("\n\n")
+                }
+                if (course.modules.isNotEmpty()) {
+                    append("COURSE MODULES & LESSONS:\n")
+                    course.modules.forEachIndexed { idx, mod ->
+                        append("${idx + 1}. ${mod.title}\n")
+                        mod.items.forEach { lesson ->
+                            append("   • ${lesson.title}\n")
+                        }
+                    }
+                }
+            }.ifBlank { "Course outline saved for offline viewing." }
+            OfflineReadingCache.saveItem(
+                context,
+                OfflineArticleItem(
+                    id = course.id,
+                    type = "course",
+                    title = course.title,
+                    subtitle = course.instructorName?.ifBlank { null }?.let { "Instructor: $it" }
+                        ?: "${course.modules.size} Modules",
+                    body = syllabusBody,
+                    savedAtMs = System.currentTimeMillis()
+                )
+            )
+        } else {
+            OfflineReadingCache.removeItem(context, course.id, "course")
+        }
     }
 
     var searchQuery by remember { mutableStateOf("") }
@@ -261,6 +307,7 @@ fun MyCoursesListView(
                 val hasLiveClass = item.course.id in liveCourseIds
                 val access = remember(item.course, userProfile) { evaluateAccess(item.course) }
 
+                val isBookmarked = item.course.id in appPrefs.bookmarkedCourseIds
                 if (item.relationship == CourseRelationship.MANAGING || item.relationship == CourseRelationship.TEACHING) {
                     InstructorOrOrgCourseCard(
                         item = item,
@@ -268,6 +315,8 @@ fun MyCoursesListView(
                         hasLiveClass = hasLiveClass,
                         canManageAdmissions = access.canManageAdmissions,
                         isSubmitting = isSubmitting,
+                        isBookmarked = isBookmarked,
+                        onToggleBookmark = { toggleCourseBookmarkAndOffline(item.course) },
                         onToggleAdmission = { onToggleAdmission(item.course) },
                         onOpenCourse = { onOpenCourse(item.course) }
                     )
@@ -277,6 +326,8 @@ fun MyCoursesListView(
                         orgName = orgName,
                         progressPct = progressPct,
                         hasLiveClass = hasLiveClass,
+                        isBookmarked = isBookmarked,
+                        onToggleBookmark = { toggleCourseBookmarkAndOffline(item.course) },
                         onOpenCourse = { onOpenCourse(item.course) },
                         onOpenWebPortal = { path ->
                             WebPortalLauncher.openUrlInBrowser(context, "https://backpack-edu.com$path")
@@ -295,6 +346,8 @@ private fun InstructorOrOrgCourseCard(
     hasLiveClass: Boolean,
     canManageAdmissions: Boolean,
     isSubmitting: Boolean,
+    isBookmarked: Boolean,
+    onToggleBookmark: () -> Unit,
     onToggleAdmission: () -> Unit,
     onOpenCourse: () -> Unit
 ) {
@@ -315,6 +368,8 @@ private fun InstructorOrOrgCourseCard(
             CourseCardBannerHeader(
                 course = course,
                 hasLiveClass = hasLiveClass,
+                isBookmarked = isBookmarked,
+                onToggleBookmark = onToggleBookmark,
                 leftBadges = {
                     Surface(
                         color = if (isOpen) BackpackStatusGreen else BackpackStatusOrange,
@@ -481,6 +536,8 @@ private fun StudentAssociatedCourseCard(
     orgName: String?,
     progressPct: Int,
     hasLiveClass: Boolean,
+    isBookmarked: Boolean,
+    onToggleBookmark: () -> Unit,
     onOpenCourse: () -> Unit,
     onOpenWebPortal: (String) -> Unit
 ) {
@@ -502,6 +559,8 @@ private fun StudentAssociatedCourseCard(
             CourseCardBannerHeader(
                 course = course,
                 hasLiveClass = isEnrolled && hasLiveClass,
+                isBookmarked = isBookmarked,
+                onToggleBookmark = onToggleBookmark,
                 leftBadges = {
                     val (badgeText, badgeColor) = when (item.relationship) {
                         CourseRelationship.ENROLLED -> if (isMastered) "MASTERED" to BackpackStatusGreen else "ENROLLED" to Color.Black.copy(alpha = 0.5f)
@@ -725,6 +784,8 @@ private fun StudentAssociatedCourseCard(
 private fun CourseCardBannerHeader(
     course: CourseItem,
     hasLiveClass: Boolean,
+    isBookmarked: Boolean,
+    onToggleBookmark: () -> Unit,
     leftBadges: @Composable RowScope.() -> Unit
 ) {
     Box(
@@ -755,7 +816,7 @@ private fun CourseCardBannerHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -783,17 +844,40 @@ private fun CourseCardBannerHeader(
                 leftBadges()
             }
 
-            Surface(
-                color = Color.White.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(8.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = course.pacing.replace("-", " ").replaceFirstChar { it.uppercase() },
-                    color = BackpackPrimaryBlue,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
+                Surface(
+                    color = Color.White.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = course.pacing.replace("-", " ").replaceFirstChar { it.uppercase() },
+                        color = BackpackPrimaryBlue,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onToggleBookmark,
+                    modifier = Modifier.testTag("course_bookmark_${course.id}")
+                ) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.42f),
+                        shape = CircleShape
+                    ) {
+                        Icon(
+                            imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = if (isBookmarked) "Remove course bookmark" else "Save course offline",
+                            tint = Color.White,
+                            modifier = Modifier
+                                .padding(6.dp)
+                                .size(18.dp)
+                        )
+                    }
+                }
             }
         }
     }

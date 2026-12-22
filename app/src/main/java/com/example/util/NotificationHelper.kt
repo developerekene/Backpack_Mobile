@@ -37,7 +37,25 @@ object NotificationHelper {
         }
     }
 
+    private fun shouldDeliverNotification(context: Context, categoryHint: String): Boolean {
+        val prefs = runCatching {
+            com.example.core.preferences.AppPreferencesStore.getInstance(context).preferences.value
+        }.getOrNull() ?: return true
+
+        if (prefs.isCurrentlyInQuietHours()) return false
+
+        val hint = categoryHint.lowercase()
+        return when {
+            hint.contains("poll") -> prefs.notifyPolls
+            hint.contains("journal") || hint.contains("blog") || hint.contains("post") -> prefs.notifyJournal
+            hint.contains("event") || hint.contains("live") -> prefs.notifyLiveEvents
+            hint.contains("course") || hint.contains("grade") || hint.contains("class") || hint.contains("deadline") || hint.contains("assignment") -> prefs.notifyCourseDeadlines
+            else -> true
+        }
+    }
+
     fun showPushNotification(context: Context, item: NotificationItem) {
+        if (!shouldDeliverNotification(context, "${item.type} ${item.title} ${item.message}")) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val hasPermission = ContextCompat.checkSelfPermission(
                 context,
@@ -85,6 +103,7 @@ object NotificationHelper {
         notificationId: Int,
         destination: String = DESTINATION_NOTIFICATIONS
     ) {
+        if (!shouldDeliverNotification(context, "$destination $title $body")) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val hasPermission = ContextCompat.checkSelfPermission(
                 context,

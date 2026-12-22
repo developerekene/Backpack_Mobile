@@ -57,7 +57,9 @@ fun OrganisationDashboardView(
     onOpenAllEvents: () -> Unit = {},
     onCastPollVote: (PlatformPoll, List<String>, Int?) -> Unit = { _, _, _ -> },
     onSharePoll: (PlatformPoll) -> Unit = {},
+    onTogglePollBookmark: (PlatformPoll) -> Unit = {},
     onOpenJournalPost: (JournalPost) -> Unit = {},
+    onToggleJournalBookmark: (JournalPost) -> Unit = {},
     onOpenAllJournal: () -> Unit = {}
 ) {
     val uid = userProfile?.userId.orEmpty()
@@ -294,7 +296,9 @@ fun OrganisationDashboardView(
             onOpenAllEvents = onOpenAllEvents,
             onCastPollVote = onCastPollVote,
             onSharePoll = onSharePoll,
+            onTogglePollBookmark = onTogglePollBookmark,
             onOpenJournalPost = onOpenJournalPost,
+            onToggleJournalBookmark = onToggleJournalBookmark,
             onOpenAllJournal = onOpenAllJournal
         )
 
@@ -430,7 +434,9 @@ fun InstructorDashboardView(
     onOpenAllEvents: () -> Unit = {},
     onCastPollVote: (PlatformPoll, List<String>, Int?) -> Unit = { _, _, _ -> },
     onSharePoll: (PlatformPoll) -> Unit = {},
+    onTogglePollBookmark: (PlatformPoll) -> Unit = {},
     onOpenJournalPost: (JournalPost) -> Unit = {},
+    onToggleJournalBookmark: (JournalPost) -> Unit = {},
     onOpenAllJournal: () -> Unit = {}
 ) {
     var showOrgsDialog by remember { mutableStateOf(false) }
@@ -657,7 +663,9 @@ fun InstructorDashboardView(
             onOpenAllEvents = onOpenAllEvents,
             onCastPollVote = onCastPollVote,
             onSharePoll = onSharePoll,
+            onTogglePollBookmark = onTogglePollBookmark,
             onOpenJournalPost = onOpenJournalPost,
+            onToggleJournalBookmark = onToggleJournalBookmark,
             onOpenAllJournal = onOpenAllJournal
         )
 

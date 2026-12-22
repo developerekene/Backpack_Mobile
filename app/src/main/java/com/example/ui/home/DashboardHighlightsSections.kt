@@ -5,10 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -16,27 +17,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.preferences.LocalAppPreferences
+import com.example.core.ui.BackpackHaptics
 import com.example.data.model.AppEvent
+import com.example.data.model.JournalPost
 import com.example.data.model.PlatformPoll
 import com.example.data.model.PollVoteRecord
-import com.example.data.model.JournalPost
-import com.example.data.model.PollHelpers
 import com.example.ui.courses.BackpackImagePreview
 import com.example.ui.theme.BackpackPrimaryBlue
-import com.example.ui.theme.BackpackStatusGreen
-import com.example.ui.theme.BackpackStatusOrange
 import com.example.ui.theme.BackpackStatusRed
 
 /**
- * Shared Dashboard Highlights sections rendered across Student, Instructor, and Organization dashboards:
- * 1. Events Happening Now (live events currently active)
- * 2. Top 3 Latest Polls + CTA button to Polls screen (create & share)
- * 3. Top 3 Latest Published Journal Posts + CTA button to Journal
+ * Shared Dashboard Highlights rendered as smooth horizontal carousels across Student,
+ * Instructor, and Organization dashboards:
+ * 1. Events Happening Now
+ * 2. Top 3 Latest Polls (View, Vote & Share only — poll creation stays exclusively in Menu -> Polls)
+ * 3. Top 3 Latest Published Journal Posts (with quick bookmarking)
  */
 fun LazyListScope.dashboardHighlightsSections(
     liveEventsNow: List<AppEvent>,
@@ -48,10 +50,12 @@ fun LazyListScope.dashboardHighlightsSections(
     onOpenAllEvents: () -> Unit,
     onCastPollVote: (PlatformPoll, List<String>, Int?) -> Unit = { _, _, _ -> },
     onSharePoll: (PlatformPoll) -> Unit = {},
+    onTogglePollBookmark: (PlatformPoll) -> Unit = {},
     onOpenJournalPost: (JournalPost) -> Unit,
+    onToggleJournalBookmark: (JournalPost) -> Unit = {},
     onOpenAllJournal: () -> Unit
 ) {
-    // 1. Events Happening Now
+    // 1. Events Happening Now Carousel
     item(key = "dash_live_events_header") {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -141,16 +145,26 @@ fun LazyListScope.dashboardHighlightsSections(
             }
         }
     } else {
-        items(liveEventsNow.size, key = { idx -> "dash_live_evt_${liveEventsNow[idx].id}" }) { idx ->
-            val evt = liveEventsNow[idx]
-            DashboardLiveEventNowCard(
-                event = evt,
-                onOpen = { onOpenEvent(evt) }
-            )
+        item(key = "dash_live_events_carousel") {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_live_events_carousel")
+            ) {
+                items(liveEventsNow, key = { "dash_live_evt_${it.id}" }) { evt ->
+                    val widthMod = if (liveEventsNow.size == 1) Modifier.fillParentMaxWidth() else Modifier.width(296.dp)
+                    DashboardLiveEventNowCard(
+                        event = evt,
+                        onOpen = { onOpenEvent(evt) },
+                        modifier = widthMod
+                    )
+                }
+            }
         }
     }
 
-    // 2. Top 3 Latest Polls (View & Vote only on Dashboard; Poll creation is exclusively via Menu -> Polls)
+    // 2. Top 3 Latest Polls Horizontal Carousel (View, Vote & Share only — no create CTA on Dashboard)
     item(key = "dash_polls_header") {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -162,8 +176,9 @@ fun LazyListScope.dashboardHighlightsSections(
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
             if (latestPolls.isNotEmpty()) {
+                val count = latestPolls.take(3).size
                 Text(
-                    text = "Top ${latestPolls.take(3).size}",
+                    text = if (count > 1) "Swipe • $count polls" else "1 poll",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -211,23 +226,37 @@ fun LazyListScope.dashboardHighlightsSections(
             }
         }
     } else {
-        val topPolls = latestPolls.take(3)
-        items(topPolls.size, key = { idx -> "dash_poll_${topPolls[idx].id}" }) { idx ->
-            val poll = topPolls[idx]
-            com.example.ui.polls.PlatformPollCardView(
-                poll = poll,
-                existingVote = pollVotes[poll.id],
-                canManage = false,
-                isSubmitting = isPollSubmitting,
-                onCastVote = { optIds, rating -> onCastPollVote(poll, optIds, rating) },
-                onToggleClose = {},
-                onDelete = {},
-                onShare = { onSharePoll(poll) }
-            )
+        item(key = "dash_polls_carousel") {
+            val topPolls = latestPolls.take(3)
+            val prefs = LocalAppPreferences.current
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_polls_carousel")
+            ) {
+                items(topPolls, key = { "dash_poll_${it.id}" }) { poll ->
+                    val widthMod = if (topPolls.size == 1) Modifier.fillParentMaxWidth() else Modifier.width(310.dp)
+                    Box(modifier = widthMod) {
+                        com.example.ui.polls.PlatformPollCardView(
+                            poll = poll,
+                            existingVote = pollVotes[poll.id],
+                            canManage = false,
+                            isSubmitting = isPollSubmitting,
+                            isBookmarked = poll.id in prefs.bookmarkedPollIds,
+                            onToggleBookmark = { onTogglePollBookmark(poll) },
+                            onCastVote = { optIds, rating -> onCastPollVote(poll, optIds, rating) },
+                            onToggleClose = {},
+                            onDelete = {},
+                            onShare = { onSharePoll(poll) }
+                        )
+                    }
+                }
+            }
         }
     }
 
-    // 3. Top 3 Latest Published Journal Posts
+    // 3. Top 3 Latest Published Journal Posts Horizontal Carousel
     item(key = "dash_journal_header") {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -279,13 +308,26 @@ fun LazyListScope.dashboardHighlightsSections(
             }
         }
     } else {
-        val topPosts = latestJournalPosts.take(3)
-        items(topPosts.size, key = { idx -> "dash_journal_${topPosts[idx].id}" }) { idx ->
-            val post = topPosts[idx]
-            DashboardJournalPostCard(
-                post = post,
-                onClick = { onOpenJournalPost(post) }
-            )
+        item(key = "dash_journal_carousel") {
+            val topPosts = latestJournalPosts.take(3)
+            val prefs = LocalAppPreferences.current
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_journal_carousel")
+            ) {
+                items(topPosts, key = { "dash_journal_${it.id}" }) { post ->
+                    val widthMod = if (topPosts.size == 1) Modifier.fillParentMaxWidth() else Modifier.width(292.dp)
+                    DashboardJournalPostCard(
+                        post = post,
+                        isBookmarked = post.id in prefs.bookmarkedJournalIds,
+                        onToggleBookmark = { onToggleJournalBookmark(post) },
+                        onClick = { onOpenJournalPost(post) },
+                        modifier = widthMod
+                    )
+                }
+            }
         }
     }
 }
@@ -293,14 +335,18 @@ fun LazyListScope.dashboardHighlightsSections(
 @Composable
 private fun DashboardLiveEventNowCard(
     event: AppEvent,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val view = LocalView.current
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen)
+        modifier = modifier
+            .clickable {
+                BackpackHaptics.lightTap(view)
+                onOpen()
+            }
             .testTag("dashboard_live_event_card_${event.id}"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, BackpackStatusRed.copy(alpha = 0.35f)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
@@ -362,7 +408,10 @@ private fun DashboardLiveEventNowCard(
                 )
             }
             Button(
-                onClick = onOpen,
+                onClick = {
+                    BackpackHaptics.confirm(view)
+                    onOpen()
+                },
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = BackpackPrimaryBlue),
                 modifier = Modifier
@@ -380,87 +429,101 @@ private fun DashboardLiveEventNowCard(
 @Composable
 private fun DashboardJournalPostCard(
     post: JournalPost,
-    onClick: () -> Unit
+    isBookmarked: Boolean,
+    onToggleBookmark: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val view = LocalView.current
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
+        modifier = modifier
+            .clickable {
+                BackpackHaptics.lightTap(view)
+                onClick()
+            }
             .testTag("dashboard_journal_card_${post.id}"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val cover = post.coverImage?.ifBlank { null }
-            if (cover != null) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                ) {
-                    BackpackImagePreview(
-                        imageUrl = cover,
-                        contentDescription = post.title ?: "Journal cover",
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            } else {
-                Surface(
-                    color = BackpackPrimaryBlue.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.size(56.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Article,
-                            contentDescription = null,
-                            tint = BackpackPrimaryBlue,
-                            modifier = Modifier.size(26.dp)
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val cover = post.coverImage?.ifBlank { null }
+                if (cover != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    ) {
+                        BackpackImagePreview(
+                            imageUrl = cover,
+                            contentDescription = post.title ?: "Journal cover",
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
+                } else {
+                    Surface(
+                        color = BackpackPrimaryBlue.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(52.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Article,
+                                contentDescription = null,
+                                tint = BackpackPrimaryBlue,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
                 }
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                val categoryText = post.category?.ifBlank { null } ?: "Journal"
-                Text(
-                    text = categoryText.uppercase(),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = BackpackPrimaryBlue
-                )
-                Text(
-                    text = post.title?.ifBlank { null } ?: post.content.take(70),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val meta = listOfNotNull(
-                    post.authorName.ifBlank { null },
-                    post.createdAt.take(10).ifBlank { null }
-                ).joinToString(" • ")
-                if (meta.isNotBlank()) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val categoryText = post.category?.ifBlank { null } ?: "Journal"
                     Text(
-                        text = meta,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        text = categoryText.uppercase(),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = BackpackPrimaryBlue
+                    )
+                    Text(
+                        text = post.title?.ifBlank { null } ?: post.content.take(70),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                IconButton(
+                    onClick = {
+                        BackpackHaptics.toggle(view)
+                        onToggleBookmark()
+                    },
+                    modifier = Modifier.testTag("dashboard_journal_bookmark_${post.id}")
+                ) {
+                    Icon(
+                        imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        contentDescription = if (isBookmarked) "Remove bookmark" else "Save for later",
+                        tint = if (isBookmarked) BackpackPrimaryBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-            Icon(
-                imageVector = Icons.Default.ChevronRight,
-                contentDescription = "Read post",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            val meta = listOfNotNull(
+                post.authorName.ifBlank { null },
+                post.createdAt.take(10).ifBlank { null }
+            ).joinToString(" • ")
+            if (meta.isNotBlank()) {
+                Text(
+                    text = meta,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

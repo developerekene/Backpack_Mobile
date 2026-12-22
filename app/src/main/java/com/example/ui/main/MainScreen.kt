@@ -62,6 +62,10 @@ import com.example.ui.progress.ProgressViewModel
 import com.example.ui.submissions.SubmissionsReviewScreen
 import com.example.ui.submissions.SubmissionsViewModel
 import com.example.core.deeplink.DeepLinkTarget
+import com.example.core.offline.OfflineArticleItem
+import com.example.core.offline.OfflineReadingCache
+import com.example.core.widget.BackpackNextUpWidgetProvider
+import com.example.ui.bookmarks.SavedBookmarksScreen
 import com.example.ui.courses.AddCourseScreen
 import com.example.ui.launchbox.LaunchBoxScreen
 import com.example.ui.theme.BackpackPrimaryBlue
@@ -107,6 +111,7 @@ fun MainScreen(
     )
 
     LaunchedEffect(Unit) {
+        preferencesStore?.recordTodayStudyActivity()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasRequestedNotificationPermission) {
             val alreadyGranted = ContextCompat.checkSelfPermission(
                 context,
@@ -259,6 +264,59 @@ fun MainScreen(
             .filter { it.isApproved || it.approvalStatus.isBlank() }
             .sortedByDescending { it.createdAt }
             .take(3)
+    }
+
+    // Sync the highest-priority live or upcoming session to the Home Screen Android Widget
+    LaunchedEffect(liveEventsNow, allScheduleEvents, visibleAppEvents) {
+        val liveEvt = liveEventsNow.firstOrNull()
+        val liveClass = allScheduleEvents.firstOrNull { LiveClassHelpers.isScheduleEventLiveActive(it) }
+        val nextSched = allScheduleEvents.firstOrNull()
+        val nextEvt = visibleAppEvents.firstOrNull()
+
+        when {
+            liveEvt != null -> BackpackNextUpWidgetProvider.syncNextUp(
+                context = context,
+                badge = "LIVE EVENT NOW",
+                status = "JOIN LIVE",
+                title = liveEvt.title,
+                subtitle = "Hosted by ${liveEvt.orgName?.ifBlank { null } ?: "Backpack"}"
+            )
+            liveClass != null -> BackpackNextUpWidgetProvider.syncNextUp(
+                context = context,
+                badge = "LIVE CLASS NOW",
+                status = "IN PROGRESS",
+                title = liveClass.title.ifBlank { "Live Classroom" },
+                subtitle = listOfNotNull(
+                    liveClass.time.ifBlank { null },
+                    liveClass.endTime?.ifBlank { null }
+                ).joinToString(" – ").ifBlank { "Live class in progress" }
+            )
+            nextSched != null -> BackpackNextUpWidgetProvider.syncNextUp(
+                context = context,
+                badge = "UPCOMING CLASS",
+                status = nextSched.date.take(10).ifBlank { "SCHEDULED" },
+                title = nextSched.title.ifBlank { "Scheduled Class" },
+                subtitle = listOfNotNull(
+                    nextSched.time.ifBlank { null },
+                    nextSched.endTime?.ifBlank { null }
+                ).joinToString(" – ").ifBlank { "Tap to view class timetable" }
+            )
+            nextEvt != null -> BackpackNextUpWidgetProvider.syncNextUp(
+                context = context,
+                badge = "UPCOMING EVENT",
+                status = nextEvt.date.take(10).ifBlank { "EVENT" },
+                title = nextEvt.title,
+                subtitle = (nextEvt.startTime?.ifBlank { null } ?: nextEvt.time.ifBlank { null })
+                    ?: "Tap to view event details"
+            )
+            else -> BackpackNextUpWidgetProvider.syncNextUp(
+                context = context,
+                badge = "BACKPACK NEXT UP",
+                status = "READY",
+                title = "Stay on track today",
+                subtitle = "Open Backpack for classes, events & polls"
+            )
+        }
     }
 
     // Exact Web parity (`IncomingLiveClassCallModal.tsx`): student enrolled/added course IDs
@@ -466,6 +524,55 @@ fun MainScreen(
                     onNavigateBack = { currentSubScreen = null }
                 )
             }
+            "saved_bookmarks" -> {
+                var offlineRefreshTick by remember { mutableIntStateOf(0) }
+                val offlineItems = remember(
+                    offlineRefreshTick,
+                    preferences.bookmarkedJournalIds,
+                    preferences.bookmarkedCourseIds
+                ) {
+                    OfflineReadingCache.getAll(context)
+                }
+                SavedBookmarksScreen(
+                    courses = allCourses,
+                    journalPosts = visibleJournalPosts,
+                    polls = visiblePolls,
+                    appPrefs = preferences,
+                    offlineItems = offlineItems,
+                    onNavigateBack = { currentSubScreen = null },
+                    onOpenCourse = { courseId ->
+                        currentSubScreen = null
+                        pendingOpenCourseId = courseId
+                        selectedTab = 1
+                    },
+                    onOpenJournalPost = { postId ->
+                        currentSubScreen = null
+                        pendingOpenPostId = postId
+                        selectedTab = 3
+                    },
+                    onOpenPoll = { pollId ->
+                        pendingOpenPollId = pollId
+                        currentSubScreen = "polls"
+                    },
+                    onRemoveJournalBookmark = { postId ->
+                        preferencesStore?.toggleJournalBookmark(postId)
+                        OfflineReadingCache.removeItem(context, postId, "journal")
+                        offlineRefreshTick++
+                    },
+                    onRemoveCourseBookmark = { courseId ->
+                        preferencesStore?.toggleCourseBookmark(courseId)
+                        OfflineReadingCache.removeItem(context, courseId, "course")
+                        offlineRefreshTick++
+                    },
+                    onRemovePollBookmark = { pollId ->
+                        preferencesStore?.togglePollBookmark(pollId)
+                    },
+                    onRemoveOfflineItem = { id, type ->
+                        OfflineReadingCache.removeItem(context, id, type)
+                        offlineRefreshTick++
+                    }
+                )
+            }
             else -> {
                 val liveEventsCount = visibleAppEvents.count { it.liveSessionActive }
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -638,12 +745,37 @@ fun MainScreen(
                                                     context.startActivity(android.content.Intent.createChooser(sendIntent, "Share Poll"))
                                                 }
                                             },
+                                            onTogglePollBookmark = { poll ->
+                                                preferencesStore?.togglePollBookmark(poll.id)
+                                            },
                                             onOpenJournalPost = { post ->
                                                 pendingOpenPostId = post.id
                                                 selectedTab = 3
                                             },
+                                            onToggleJournalBookmark = { post ->
+                                                val wasSaved = post.id in preferences.bookmarkedJournalIds
+                                                preferencesStore?.toggleJournalBookmark(post.id)
+                                                if (!wasSaved) {
+                                                    OfflineReadingCache.saveItem(
+                                                        context,
+                                                        OfflineArticleItem(
+                                                            id = post.id,
+                                                            type = "journal",
+                                                            title = post.title?.ifBlank { null } ?: "Backpack Journal Story",
+                                                            subtitle = "By ${post.authorName} • ${post.category ?: "General"}",
+                                                            body = LiveClassHelpers.stripHtmlToPlainText(post.content),
+                                                            savedAtMs = System.currentTimeMillis()
+                                                        )
+                                                    )
+                                                } else {
+                                                    OfflineReadingCache.removeItem(context, post.id, "journal")
+                                                }
+                                            },
                                             onOpenAllJournal = {
                                                 selectedTab = 3
+                                            },
+                                            onUpdateWeeklyGoalMinutes = { mins ->
+                                                preferencesStore?.setWeeklyGoalMinutes(mins)
                                             }
                                         )
                                         1 -> CoursesScreen(
@@ -833,6 +965,21 @@ fun MainScreen(
                                 onClick = {
                                     showHamburgerDrawer = false
                                     currentSubScreen = "polls"
+                                }
+                            )
+
+                            // All roles: Saved Bookmarks & Offline Reading Hub
+                            val savedTotalCount = preferences.bookmarkedJournalIds.size +
+                                preferences.bookmarkedCourseIds.size +
+                                preferences.bookmarkedPollIds.size
+                            NavigationMenuItem(
+                                icon = Icons.Default.Bookmarks,
+                                label = "Saved & Offline",
+                                badgeCount = savedTotalCount,
+                                testTag = "drawer_saved_bookmarks_item",
+                                onClick = {
+                                    showHamburgerDrawer = false
+                                    currentSubScreen = "saved_bookmarks"
                                 }
                             )
 
@@ -1179,6 +1326,17 @@ fun MainScreen(
                 onToggleCompactDensity = { compact -> preferencesStore?.setCompactDensity(compact) },
                 onToggleBiometricLock = { enabled -> preferencesStore?.setBiometricLockEnabled(enabled) },
                 onUpdateDefaultCallMedia = { mic, cam -> preferencesStore?.setDefaultCallMedia(mic, cam) },
+                onUpdateQuietHours = { enabled, startH, endH ->
+                    preferencesStore?.setQuietHours(enabled, startH, endH)
+                },
+                onUpdateNotificationCategories = { live, polls, journal, deadlines ->
+                    preferencesStore?.setNotificationCategories(
+                        liveEvents = live,
+                        polls = polls,
+                        journal = journal,
+                        courseDeadlines = deadlines
+                    )
+                },
                 onDismiss = { showPreferencesSheet = false }
             )
         }

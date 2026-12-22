@@ -48,8 +48,11 @@ fun HomeScreen(
     onOpenAllEvents: () -> Unit = {},
     onCastPollVote: (PlatformPoll, List<String>, Int?) -> Unit = { _, _, _ -> },
     onSharePoll: (PlatformPoll) -> Unit = {},
+    onTogglePollBookmark: (PlatformPoll) -> Unit = {},
     onOpenJournalPost: (JournalPost) -> Unit = {},
-    onOpenAllJournal: () -> Unit = {}
+    onToggleJournalBookmark: (JournalPost) -> Unit = {},
+    onOpenAllJournal: () -> Unit = {},
+    onUpdateWeeklyGoalMinutes: (Int) -> Unit = {}
 ) {
     val events by viewModel.events.collectAsStateWithLifecycle()
     val liveProfile by viewModel.userProfile.collectAsStateWithLifecycle()
@@ -123,8 +126,11 @@ fun HomeScreen(
                     onOpenAllEvents = onOpenAllEvents,
                     onCastPollVote = onCastPollVote,
                     onSharePoll = onSharePoll,
+                    onTogglePollBookmark = onTogglePollBookmark,
                     onOpenJournalPost = onOpenJournalPost,
-                    onOpenAllJournal = onOpenAllJournal
+                    onToggleJournalBookmark = onToggleJournalBookmark,
+                    onOpenAllJournal = onOpenAllJournal,
+                    onUpdateWeeklyGoalMinutes = onUpdateWeeklyGoalMinutes
                 )
                 UserRole.INSTRUCTOR -> InstructorDashboardView(
                     userProfile = activeProfile,
@@ -154,7 +160,9 @@ fun HomeScreen(
                     onOpenAllEvents = onOpenAllEvents,
                     onCastPollVote = onCastPollVote,
                     onSharePoll = onSharePoll,
+                    onTogglePollBookmark = onTogglePollBookmark,
                     onOpenJournalPost = onOpenJournalPost,
+                    onToggleJournalBookmark = onToggleJournalBookmark,
                     onOpenAllJournal = onOpenAllJournal
                 )
                 UserRole.ORGANISATION -> OrganisationDashboardView(
@@ -187,7 +195,9 @@ fun HomeScreen(
                     onOpenAllEvents = onOpenAllEvents,
                     onCastPollVote = onCastPollVote,
                     onSharePoll = onSharePoll,
+                    onTogglePollBookmark = onTogglePollBookmark,
                     onOpenJournalPost = onOpenJournalPost,
+                    onToggleJournalBookmark = onToggleJournalBookmark,
                     onOpenAllJournal = onOpenAllJournal
                 )
             }
@@ -337,8 +347,12 @@ fun AgendaEventCard(
                         )
                     }
                 } else {
+                    val view = androidx.compose.ui.platform.LocalView.current
                     OutlinedButton(
-                        onClick = onCheckIn,
+                        onClick = {
+                            com.example.core.ui.BackpackHaptics.confirm(view)
+                            onCheckIn()
+                        },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("agenda_checkin_button_${event.id}"),

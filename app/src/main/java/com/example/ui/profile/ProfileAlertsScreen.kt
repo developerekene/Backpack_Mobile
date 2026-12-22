@@ -46,6 +46,7 @@ fun ProfileAlertsScreen(
     onNavigateBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
     val firebaseUser = remember { runCatching { Firebase.auth.currentUser }.getOrNull() }
     val organizations by viewModel.organizations.collectAsState()
     val courses by viewModel.courses.collectAsState()
@@ -56,6 +57,7 @@ fun ProfileAlertsScreen(
 
     var previewDoc by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var showMemberIdDialog by remember { mutableStateOf(false) }
+    var showDigitalQrPass by remember { mutableStateOf(false) }
     var showRoleSwitchDialog by remember { mutableStateOf(false) }
     var showEditProfileSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -298,21 +300,49 @@ fun ProfileAlertsScreen(
                         }
 
                         if (userProfile != null) {
-                            Button(
-                                onClick = { showEditProfileSheet = true },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color.White,
-                                    contentColor = BackpackBluePrimary
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("profile_edit_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Edit Profile Details", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Button(
+                                    onClick = {
+                                        com.example.core.ui.BackpackHaptics.lightTap(view)
+                                        showEditProfileSheet = true
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White,
+                                        contentColor = BackpackBluePrimary
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("profile_edit_button")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Edit Profile", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+
+                                Button(
+                                    onClick = {
+                                        com.example.core.ui.BackpackHaptics.lightTap(view)
+                                        showDigitalQrPass = true
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White.copy(alpha = 0.22f),
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("profile_qr_pass_button")
+                                ) {
+                                    Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("QR Pass", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
                             }
                         }
                     }
@@ -917,6 +947,23 @@ fun ProfileAlertsScreen(
             userProfile = userProfile,
             orgName = orgName,
             onDismiss = { showMemberIdDialog = false }
+        )
+    }
+
+    if (showDigitalQrPass && userProfile != null) {
+        val code = com.example.core.account.MemberIdAndRoleHelper.buildMemberIdCode(
+            userId = userProfile.userId,
+            role = userProfile.role,
+            customCode = userProfile.memberCode
+        )
+        DigitalIdPassDialog(
+            displayName = displayName,
+            email = email,
+            roleLabel = roleLabel,
+            organizationName = associatedOrgText,
+            memberCode = code,
+            isVerified = userProfile.kycVerified || myOrgRecord?.kycVerified == true,
+            onDismiss = { showDigitalQrPass = false }
         )
     }
 
