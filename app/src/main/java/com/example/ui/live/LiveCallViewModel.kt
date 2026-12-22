@@ -16,12 +16,20 @@ import io.livekit.android.LiveKit
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.track.DataPublishReliability
 import io.livekit.android.room.track.LocalVideoTrack
+import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoTrack
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
+import livekit.org.webrtc.Logging as WebRtcLogging
+import com.google.firebase.Firebase
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,62 +38,43 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
-
-data class CallParticipantUi(
-    val sid: String,
-    val identity: String,
-    val name: String,
-    val isLocal: Boolean,
-    val isSpeaking: Boolean,
-    val isMicMuted: Boolean,
-    val isHandRaised: Boolean = false,
-    val activeReaction: String? = null,
-    val cameraTrack: VideoTrack?,
-    val screenShareTrack: VideoTrack?
-)
-
-data class CallChatMessage(
-    val id: String,
-    val senderIdentity: String,
-    val senderName: String,
-    val text: String,
-    val timestampMs: Long,
-    val isLocal: Boolean,
-    val isSystem: Boolean = false
-)
-
-data class CallReactionUi(
-    val id: String,
-    val senderIdentity: String,
-    val senderName: String,
-    val emoji: String,
-    val timestampMs: Long
-)
-
-sealed interface LiveCallUiState {
-    data object Idle : LiveCallUiState
-    data class Connecting(val statusText: String = "Connecting to live event...") : LiveCallUiState
-    data object Connected : LiveCallUiState
-    data class Error(val message: String) : LiveCallUiState
-    data object Ended : LiveCallUiState
-}
 
 class LiveCallViewModel(application: Application) : AndroidViewModel(application) {
 
+    companion object {
+        const val MAX_MODERATORS = 3
+        private const val MAX_CAPTIONS_HISTORY = 120
+    }
+
     private val appContext = application.applicationContext
     private val eventsRepository = EventsRepository(appContext)
+
+    private val firestore by lazy { Firebase.firestore }
+    private var cloudChatListener: ListenerRegistration? = null
+    private var activeCloudChatRoomKey: String = ""
+    private var initialCloudChatHydrated: Boolean = false
+    private var lastRoomMetadataTouchMs: Long = 0L
 
     private var room: Room? = null
     private var roomEventsJob: Job? = null
     private var durationTimerJob: Job? = null
     private var toastClearJob: Job? = null
     private var statusBannerClearJob: Job? = null
+    private var captionClearJob: Job? = null
+    private var broadcastClearJob: Job? = null
     private var localIdentity: String = ""
     private var isChatOpen: Boolean = false
+    private var lastAudioPermGranted: Boolean = false
+    private var lastCameraPermGranted: Boolean = false
 
     private val remoteDisplayNames = mutableMapOf<String, String>()
+    private val remoteRoleLabels = mutableMapOf<String, String>()
     private val participantReactions = mutableMapOf<String, String>()
+    private val raisedHandOrderMap = mutableMapOf<String, Long>()
     private val seenChatIds = LinkedHashSet<String>()
 
     private val _session = MutableStateFlow<LiveCallSession?>(null)
@@ -139,6 +128,52 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
     private val _activeReactions = MutableStateFlow<List<CallReactionUi>>(emptyList())
     val activeReactions: StateFlow<List<CallReactionUi>> = _activeReactions
 
+    // Web-parity stage, bandwidth, moderation, captions, and breakout state
+    private val _stageLayoutMode = MutableStateFlow(StageLayoutMode.AUTO)
+    val stageLayoutMode: StateFlow<StageLayoutMode> = _stageLayoutMode
+
+    private val _pinnedParticipantIdentity = MutableStateFlow<String?>(null)
+    val pinnedParticipantIdentity: StateFlow<String?> = _pinnedParticipantIdentity
+
+    private val _isAudioOnlyMode = MutableStateFlow(false)
+    val isAudioOnlyMode: StateFlow<Boolean> = _isAudioOnlyMode
+
+    private val _localConnectionQuality = MutableStateFlow(CallConnectionQuality.UNKNOWN)
+    val localConnectionQuality: StateFlow<CallConnectionQuality> = _localConnectionQuality
+
+    private val _moderators = MutableStateFlow<List<RoomModeratorEntry>>(emptyList())
+    val moderators: StateFlow<List<RoomModeratorEntry>> = _moderators
+
+    private val _isLocalModerator = MutableStateFlow(false)
+    val isLocalModerator: StateFlow<Boolean> = _isLocalModerator
+
+    private val _canModerateCall = MutableStateFlow(false)
+    val canModerateCall: StateFlow<Boolean> = _canModerateCall
+
+    private val _captionsEnabled = MutableStateFlow(true)
+    val captionsEnabled: StateFlow<Boolean> = _captionsEnabled
+
+    private val _liveCaptions = MutableStateFlow<List<CallCaptionEntry>>(emptyList())
+    val liveCaptions: StateFlow<List<CallCaptionEntry>> = _liveCaptions
+
+    private val _activeCaption = MutableStateFlow<CallCaptionEntry?>(null)
+    val activeCaption: StateFlow<CallCaptionEntry?> = _activeCaption
+
+    private val _recordingPermissionMode = MutableStateFlow("none")
+    val recordingPermissionMode: StateFlow<String> = _recordingPermissionMode
+
+    private val _breakoutSession = MutableStateFlow<BreakoutSessionUi?>(null)
+    val breakoutSession: StateFlow<BreakoutSessionUi?> = _breakoutSession
+
+    private val _activeBreakoutRoom = MutableStateFlow<BreakoutRoomUi?>(null)
+    val activeBreakoutRoom: StateFlow<BreakoutRoomUi?> = _activeBreakoutRoom
+
+    private val _breakoutBroadcast = MutableStateFlow<BreakoutBroadcastUi?>(null)
+    val breakoutBroadcast: StateFlow<BreakoutBroadcastUi?> = _breakoutBroadcast
+
+    private val _isSwitchingBreakout = MutableStateFlow(false)
+    val isSwitchingBreakout: StateFlow<Boolean> = _isSwitchingBreakout
+
     fun currentRoom(): Room? = room
 
     fun setChatOpen(open: Boolean) {
@@ -146,6 +181,77 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         if (open) {
             _unreadChatCount.value = 0
             _latestChatToast.value = null
+        }
+    }
+
+    fun setStageLayoutMode(mode: StageLayoutMode) {
+        _stageLayoutMode.value = mode
+        if (mode == StageLayoutMode.GRID) {
+            _pinnedParticipantIdentity.value = null
+        }
+    }
+
+    fun togglePinParticipant(identity: String) {
+        val current = _pinnedParticipantIdentity.value
+        if (current == identity) {
+            _pinnedParticipantIdentity.value = null
+        } else {
+            _pinnedParticipantIdentity.value = identity
+            if (_stageLayoutMode.value == StageLayoutMode.GRID) {
+                _stageLayoutMode.value = StageLayoutMode.SPOTLIGHT
+            }
+        }
+    }
+
+    fun clearPinnedParticipant() {
+        _pinnedParticipantIdentity.value = null
+    }
+
+    fun toggleCaptionsEnabled() {
+        val next = !_captionsEnabled.value
+        _captionsEnabled.value = next
+        if (!next) {
+            _activeCaption.value = null
+        }
+        showTemporaryBanner(if (next) "Live captions turned on" else "Live captions hidden", 2200L)
+    }
+
+    fun dismissBreakoutBroadcast() {
+        broadcastClearJob?.cancel()
+        _breakoutBroadcast.value = null
+    }
+
+    /**
+     * Web-parity Audio-Only Data Saver mode: turns off local camera and unsubscribes
+     * remote camera tracks to save cellular data while preserving live audio, chat, polls, and reactions.
+     */
+    fun toggleAudioOnlyMode() {
+        val next = !_isAudioOnlyMode.value
+        _isAudioOnlyMode.value = next
+        val lkRoom = room
+        viewModelScope.launch {
+            if (lkRoom != null) {
+                if (next && _isCameraEnabled.value) {
+                    runCatching { lkRoom.localParticipant.setCameraEnabled(false) }
+                    _isCameraEnabled.value = false
+                }
+                applyAudioOnlySubscriptions(lkRoom, next)
+                refreshParticipants()
+            }
+            showTemporaryBanner(
+                if (next) "Audio-Only Data Saver on · Remote video paused"
+                else "Video restored · Audio-Only Data Saver off",
+                3000L
+            )
+        }
+    }
+
+    private fun applyAudioOnlySubscriptions(lkRoom: Room, audioOnly: Boolean) {
+        lkRoom.remoteParticipants.values.forEach { remote ->
+            val camPub = remote.getTrackPublication(Track.Source.CAMERA) as? RemoteTrackPublication
+            if (camPub != null) {
+                runCatching { camPub.setSubscribed(!audioOnly) }
+            }
         }
     }
 
@@ -160,21 +266,43 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun recomputeCanShareScreen() {
+    private fun matchesModerator(entry: RoomModeratorEntry, identity: String?, userId: String?, displayName: String?): Boolean {
+        val normId = identity?.trim()?.lowercase().orEmpty()
+        val normUid = userId?.trim()?.lowercase().orEmpty()
+        val normName = displayName?.trim()?.lowercase().orEmpty()
+        val entryId = entry.id.trim().lowercase()
+        val entryUid = entry.userId?.trim()?.lowercase().orEmpty()
+        val entryName = entry.displayName.trim().lowercase()
+        if (normId.isNotBlank() && (entryId == normId || (entryUid.isNotBlank() && entryUid == normId))) return true
+        if (normUid.isNotBlank() && (entryUid == normUid || entryId == normUid)) return true
+        if (normName.isNotBlank() && entryName.isNotBlank() && entryName == normName) return true
+        return false
+    }
+
+    private fun recomputePermissions() {
         val currentSession = _session.value
         if (currentSession == null) {
+            _isLocalModerator.value = false
+            _canModerateCall.value = false
             _canShareScreen.value = false
             return
         }
+        val myLkId = room?.localParticipant?.identity?.value ?: localIdentity
+        val myName = resolveLocalDisplayName()
+        val isMod = _moderators.value.any { matchesModerator(it, myLkId, currentSession.userId, myName) }
+        _isLocalModerator.value = isMod
+        _canModerateCall.value = currentSession.isHost || isMod
+
         val isSpeaker = currentSession.userRole == "guest_speaker" || currentSession.userRole == "speaker"
         val authSet = _authorizedScreenSharers.value
         val allowed = currentSession.isHost ||
+            isMod ||
             isSpeaker ||
+            (myLkId.isNotBlank() && myLkId in authSet) ||
             (localIdentity.isNotBlank() && localIdentity in authSet) ||
             (currentSession.userId.isNotBlank() && currentSession.userId in authSet)
         _canShareScreen.value = allowed
 
-        // Web parity: immediately stop screen share if permission is revoked mid-call
         if (!allowed && _isScreenSharing.value) {
             stopScreenShare()
             showTemporaryBanner("The host revoked screen sharing permission.")
@@ -188,12 +316,26 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         joinWithMicOn: Boolean = true,
         joinWithCamOn: Boolean = true
     ) {
-        if (_session.value?.roomName == session.roomName && _uiState.value is LiveCallUiState.Connected) {
+        if (_session.value?.roomName == session.roomName &&
+            _activeBreakoutRoom.value == null &&
+            _uiState.value is LiveCallUiState.Connected
+        ) {
             return
         }
         cleanupRoomInternal()
+        lastAudioPermGranted = hasAudioPermission
+        lastCameraPermGranted = hasCameraPermission
         _session.value = session
         _authorizedScreenSharers.value = emptySet()
+        _moderators.value = emptyList()
+        _activeBreakoutRoom.value = null
+        _breakoutSession.value = null
+        _breakoutBroadcast.value = null
+        _pinnedParticipantIdentity.value = null
+        _stageLayoutMode.value = StageLayoutMode.AUTO
+        _isAudioOnlyMode.value = false
+        _liveCaptions.value = emptyList()
+        _activeCaption.value = null
         _uiState.value = LiveCallUiState.Connecting("Connecting to ${session.title}...")
         _elapsedSeconds.value = 0L
         _statusBanner.value = null
@@ -202,7 +344,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                 id = "sys_welcome_${System.currentTimeMillis()}",
                 senderIdentity = "system",
                 senderName = "Backpack Live",
-                text = "Connected to \"${session.title}\". Live chat, reactions, and hand raising are active.",
+                text = "Connected to \"${session.title}\". Live chat, reactions, polls, captions, and hand raising are active.",
                 timestampMs = System.currentTimeMillis(),
                 isLocal = false,
                 isSystem = true
@@ -222,7 +364,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
             .ifBlank { "Backpack User" }
         val instanceTag = (System.currentTimeMillis() % 100000).toString()
         localIdentity = "$cleanBase - $instanceTag"
-        recomputeCanShareScreen()
+        recomputePermissions()
 
         viewModelScope.launch {
             val tokenResult = LiveKitTokenClient.fetchToken(
@@ -241,42 +383,201 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
-            try {
-                val lkRoom = LiveKit.create(appContext)
-                room = lkRoom
-                observeRoomEvents(lkRoom)
+            connectToLiveKitRoom(
+                wsUrl = tokenData.wsUrl,
+                token = tokenData.token,
+                session = session,
+                hasAudioPermission = hasAudioPermission,
+                hasCameraPermission = hasCameraPermission,
+                joinWithMicOn = joinWithMicOn,
+                joinWithCamOn = joinWithCamOn,
+                resetTimer = true
+            )
+            // Poll initial breakout room state in background (matches Web)
+            refreshBreakoutState()
+        }
+    }
 
-                _uiState.value = LiveCallUiState.Connecting("Joining live event room...")
-                lkRoom.connect(url = tokenData.wsUrl, token = tokenData.token)
+    private suspend fun connectToLiveKitRoom(
+        wsUrl: String,
+        token: String,
+        session: LiveCallSession,
+        hasAudioPermission: Boolean,
+        hasCameraPermission: Boolean,
+        joinWithMicOn: Boolean,
+        joinWithCamOn: Boolean,
+        resetTimer: Boolean
+    ) {
+        try {
+            LiveKit.enableWebRTCLogging = false
+            val lkRoom = LiveKit.create(appContext)
+            runCatching {
+                WebRtcLogging.enableLogToDebugOutput(WebRtcLogging.Severity.LS_NONE)
+            }
+            room = lkRoom
+            observeRoomEvents(lkRoom)
 
-                applySpeakerRouting(true)
-                _isSpeakerOn.value = true
+            _uiState.value = LiveCallUiState.Connecting(
+                _activeBreakoutRoom.value?.let { "Joining ${it.name}..." } ?: "Joining live session..."
+            )
+            lkRoom.connect(url = wsUrl, token = token)
 
-                if (hasAudioPermission && joinWithMicOn) {
-                    runCatching { lkRoom.localParticipant.setMicrophoneEnabled(true) }
-                        .onSuccess { _isMicEnabled.value = true }
-                } else {
-                    _isMicEnabled.value = false
-                }
+            applySpeakerRouting(_isSpeakerOn.value)
 
-                if (hasCameraPermission && joinWithCamOn) {
-                    runCatching { lkRoom.localParticipant.setCameraEnabled(true) }
-                        .onSuccess { _isCameraEnabled.value = true }
-                } else {
-                    _isCameraEnabled.value = false
-                }
+            if (hasAudioPermission && joinWithMicOn) {
+                runCatching { lkRoom.localParticipant.setMicrophoneEnabled(true) }
+                    .onSuccess { _isMicEnabled.value = true }
+            } else {
+                _isMicEnabled.value = false
+            }
 
-                _uiState.value = LiveCallUiState.Connected
-                broadcastLocalProfile(lkRoom, session)
-                requestRemoteProfiles(lkRoom)
-                refreshParticipants()
+            if (hasCameraPermission && joinWithCamOn && !_isAudioOnlyMode.value) {
+                runCatching { lkRoom.localParticipant.setCameraEnabled(true) }
+                    .onSuccess { _isCameraEnabled.value = true }
+            } else {
+                _isCameraEnabled.value = false
+            }
+
+            if (_isAudioOnlyMode.value) {
+                applyAudioOnlySubscriptions(lkRoom, true)
+            }
+
+            parseRoomMetadata(lkRoom.metadata)
+            _localConnectionQuality.value = mapConnectionQuality(lkRoom.localParticipant.connectionQuality)
+            _uiState.value = LiveCallUiState.Connected
+            syncLocalLiveKitProfileAndHand(lkRoom, session, _isHandRaised.value)
+            broadcastLocalProfile(lkRoom, session)
+            requestRemoteProfiles(lkRoom)
+            lkRoom.remoteParticipants.values.forEach { syncRemoteParticipantMetadataAndAttributes(it) }
+            startCloudRoomChatSync(
+                rawRoomName = _activeBreakoutRoom.value?.livekitRoomName?.ifBlank { null } ?: session.roomName,
+                courseId = session.courseId
+            )
+            refreshParticipants()
+            if (resetTimer) {
                 startDurationTimer()
-            } catch (e: Exception) {
-                Log.e("LiveCallViewModel", "Live event connection failed", e)
-                cleanupRoomInternal()
-                val safeMsg = (e.message ?: "Failed to connect to live event.")
-                    .replace(Regex("livekit", RegexOption.IGNORE_CASE), "live event")
-                _uiState.value = LiveCallUiState.Error(safeMsg)
+            }
+        } catch (e: Exception) {
+            Log.e("LiveCallViewModel", "Live event connection failed", e)
+            disconnectRoomOnly()
+            val safeMsg = (e.message ?: "Failed to connect to live session.")
+                .replace(Regex("livekit", RegexOption.IGNORE_CASE), "live session")
+            _uiState.value = LiveCallUiState.Error(safeMsg)
+        }
+    }
+
+    fun refreshBreakoutState() {
+        val currentSession = _session.value ?: return
+        viewModelScope.launch {
+            val raw = LiveKitTokenClient.fetchBreakoutState(
+                roomName = currentSession.roomName,
+                courseId = currentSession.courseId,
+                eventId = currentSession.eventId
+            )
+            if (raw != null) {
+                parseBreakoutStateJson(raw)
+            }
+        }
+    }
+
+    fun joinBreakoutRoom(targetRoom: BreakoutRoomUi) {
+        val currentSession = _session.value ?: return
+        if (_isSwitchingBreakout.value) return
+        val wasMicOn = _isMicEnabled.value
+        val wasCamOn = _isCameraEnabled.value
+        viewModelScope.launch {
+            _isSwitchingBreakout.value = true
+            try {
+                val res = LiveKitTokenClient.requestBreakoutRoomToken(
+                    mainRoomName = currentSession.roomName,
+                    targetRoomId = targetRoom.id,
+                    participantIdentity = localIdentity,
+                    participantName = resolveLocalDisplayName(),
+                    userId = currentSession.userId,
+                    role = currentSession.userRole,
+                    isHost = currentSession.isHost,
+                    courseId = currentSession.courseId,
+                    eventId = currentSession.eventId
+                )
+                val tokenData = res.getOrElse { err ->
+                    showTemporaryBanner(err.message ?: "Could not join ${targetRoom.name}")
+                    return@launch
+                }
+                if (_isScreenSharing.value) {
+                    stopScreenShare()
+                }
+                disconnectRoomOnly()
+                _activeBreakoutRoom.value = targetRoom
+                _pinnedParticipantIdentity.value = null
+                connectToLiveKitRoom(
+                    wsUrl = tokenData.wsUrl,
+                    token = tokenData.token,
+                    session = currentSession,
+                    hasAudioPermission = lastAudioPermGranted,
+                    hasCameraPermission = lastCameraPermGranted,
+                    joinWithMicOn = wasMicOn,
+                    joinWithCamOn = wasCamOn,
+                    resetTimer = false
+                )
+                showTemporaryBanner("Joined ${targetRoom.name}")
+            } finally {
+                _isSwitchingBreakout.value = false
+            }
+        }
+    }
+
+    fun returnToMainRoom() {
+        val currentSession = _session.value ?: return
+        if (_activeBreakoutRoom.value == null || _isSwitchingBreakout.value) return
+        val wasMicOn = _isMicEnabled.value
+        val wasCamOn = _isCameraEnabled.value
+        viewModelScope.launch {
+            _isSwitchingBreakout.value = true
+            try {
+                LiveKitTokenClient.notifyLeaveBreakoutRoom(
+                    mainRoomName = currentSession.roomName,
+                    participantIdentity = localIdentity,
+                    participantName = resolveLocalDisplayName(),
+                    userId = currentSession.userId,
+                    role = currentSession.userRole,
+                    isHost = currentSession.isHost,
+                    courseId = currentSession.courseId,
+                    eventId = currentSession.eventId
+                )
+                val tokenResult = LiveKitTokenClient.fetchToken(
+                    roomName = currentSession.roomName,
+                    participantIdentity = localIdentity,
+                    participantName = resolveLocalDisplayName(),
+                    userId = currentSession.userId,
+                    role = currentSession.userRole,
+                    isHost = currentSession.isHost,
+                    courseId = currentSession.courseId,
+                    eventId = currentSession.eventId
+                )
+                val tokenData = tokenResult.getOrElse { err ->
+                    showTemporaryBanner(err.message ?: "Could not return to main room.")
+                    return@launch
+                }
+                if (_isScreenSharing.value) {
+                    stopScreenShare()
+                }
+                disconnectRoomOnly()
+                _activeBreakoutRoom.value = null
+                _pinnedParticipantIdentity.value = null
+                connectToLiveKitRoom(
+                    wsUrl = tokenData.wsUrl,
+                    token = tokenData.token,
+                    session = currentSession,
+                    hasAudioPermission = lastAudioPermGranted,
+                    hasCameraPermission = lastCameraPermGranted,
+                    joinWithMicOn = wasMicOn,
+                    joinWithCamOn = wasCamOn,
+                    resetTimer = false
+                )
+                showTemporaryBanner("Returned to main room")
+                refreshBreakoutState()
+            } finally {
+                _isSwitchingBreakout.value = false
             }
         }
     }
@@ -289,7 +590,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     is RoomEvent.Disconnected -> {
                         ScreenShareForegroundService.stop(appContext)
                         _isScreenSharing.value = false
-                        if (_uiState.value is LiveCallUiState.Connected) {
+                        if (!_isSwitchingBreakout.value && _uiState.value is LiveCallUiState.Connected) {
                             _uiState.value = LiveCallUiState.Ended
                         }
                     }
@@ -298,8 +599,24 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     }
                     is RoomEvent.Reconnected -> {
                         _statusBanner.value = null
-                        _session.value?.let { broadcastLocalProfile(lkRoom, it) }
+                        _session.value?.let {
+                            syncLocalLiveKitProfileAndHand(lkRoom, it, _isHandRaised.value)
+                            broadcastLocalProfile(lkRoom, it)
+                        }
                         requestRemoteProfiles(lkRoom)
+                        lkRoom.remoteParticipants.values.forEach { syncRemoteParticipantMetadataAndAttributes(it) }
+                        if (_isAudioOnlyMode.value) {
+                            applyAudioOnlySubscriptions(lkRoom, true)
+                        }
+                        refreshParticipants()
+                    }
+                    is RoomEvent.RoomMetadataChanged -> {
+                        parseRoomMetadata(event.newMetadata)
+                    }
+                    is RoomEvent.ConnectionQualityChanged -> {
+                        if (event.participant == lkRoom.localParticipant) {
+                            _localConnectionQuality.value = mapConnectionQuality(event.quality)
+                        }
                         refreshParticipants()
                     }
                     is RoomEvent.DataReceived -> {
@@ -311,13 +628,21 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     is RoomEvent.ParticipantConnected -> {
-                        // Sync current profile, hand state, and screen-share authorizations to newly joined participants
-                        _session.value?.let { broadcastLocalProfile(lkRoom, it) }
+                        syncRemoteParticipantMetadataAndAttributes(event.participant)
+                        _session.value?.let {
+                            syncLocalLiveKitProfileAndHand(lkRoom, it, _isHandRaised.value)
+                            broadcastLocalProfile(lkRoom, it)
+                        }
                         if (_isHandRaised.value) {
                             publishHandRaiseState(lkRoom, true)
                         }
-                        if (_session.value?.isHost == true && _authorizedScreenSharers.value.isNotEmpty()) {
-                            publishScreenShareAuth(lkRoom, _authorizedScreenSharers.value, null, null)
+                        if (_session.value?.isHost == true) {
+                            if (_authorizedScreenSharers.value.isNotEmpty()) {
+                                publishScreenShareAuth(lkRoom, _authorizedScreenSharers.value, null, null)
+                            }
+                            if (_moderators.value.isNotEmpty()) {
+                                publishModeratorsSync(lkRoom, _moderators.value)
+                            }
                         }
                         refreshParticipants()
                     }
@@ -325,15 +650,33 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                         val disconnectedId = event.participant.identity?.value.orEmpty()
                         if (disconnectedId.isNotBlank()) {
                             _raisedHands.value = _raisedHands.value - disconnectedId
+                            raisedHandOrderMap.remove(disconnectedId)
                             participantReactions.remove(disconnectedId)
+                            if (_pinnedParticipantIdentity.value == disconnectedId) {
+                                _pinnedParticipantIdentity.value = null
+                            }
                         }
                         refreshParticipants()
                     }
+                    is RoomEvent.TrackPublished -> {
+                        if (_isAudioOnlyMode.value && event.publication.source == Track.Source.CAMERA) {
+                            (event.publication as? RemoteTrackPublication)?.let { pub ->
+                                runCatching { pub.setSubscribed(false) }
+                            }
+                        }
+                        refreshParticipants()
+                    }
+                    is RoomEvent.ParticipantAttributesChanged -> {
+                        syncRemoteParticipantMetadataAndAttributes(event.participant)
+                        refreshParticipants()
+                    }
+                    is RoomEvent.ParticipantMetadataChanged -> {
+                        syncRemoteParticipantMetadataAndAttributes(event.participant)
+                        refreshParticipants()
+                    }
                     is RoomEvent.ParticipantNameChanged,
-                    is RoomEvent.ParticipantMetadataChanged,
                     is RoomEvent.TrackSubscribed,
                     is RoomEvent.TrackUnsubscribed,
-                    is RoomEvent.TrackPublished,
                     is RoomEvent.TrackUnpublished,
                     is RoomEvent.TrackMuted,
                     is RoomEvent.TrackUnmuted,
@@ -346,10 +689,146 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun parseRoomMetadata(metadata: String?) {
+        if (metadata.isNullOrBlank()) return
+        val parsed = runCatching { JSONObject(metadata) }.getOrNull() ?: return
+        parsed.optJSONArray("moderators")?.let { arr ->
+            parseModeratorsArray(arr)
+        }
+        val recMode = parsed.optString("recordingPermissionMode").trim()
+        if (recMode in listOf("none", "moderators", "all")) {
+            _recordingPermissionMode.value = recMode
+        }
+        parsed.optJSONObject("breakoutState")?.let { breakoutJson ->
+            parseBreakoutStateJson(breakoutJson)
+        }
+    }
+
+    private fun parseModeratorsArray(arr: JSONArray) {
+        val list = mutableListOf<RoomModeratorEntry>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            val displayName = obj.optString("displayName").trim().ifBlank { cleanIdentityToName(id) }
+            if (id.isNotBlank() || displayName.isNotBlank()) {
+                list.add(
+                    RoomModeratorEntry(
+                        id = id.ifBlank { displayName },
+                        userId = obj.optString("userId").trim().ifBlank { null },
+                        displayName = displayName.ifBlank { "Moderator" },
+                        grantedAt = obj.optLong("grantedAt", System.currentTimeMillis()),
+                        grantedBy = obj.optString("grantedBy").trim().ifBlank { null }
+                    )
+                )
+            }
+        }
+        val wasMod = _isLocalModerator.value
+        _moderators.value = list.take(MAX_MODERATORS)
+        recomputePermissions()
+        val nowMod = _isLocalModerator.value
+        if (!wasMod && nowMod && _session.value?.isHost != true) {
+            showTemporaryBanner("The host assigned you as a Moderator for this session.")
+        } else if (wasMod && !nowMod && _session.value?.isHost != true) {
+            showTemporaryBanner("Your moderator permissions were removed by the host.")
+        }
+        refreshParticipants()
+    }
+
+    private fun parseBreakoutStateJson(json: JSONObject) {
+        val status = json.optString("status", "idle").trim()
+        val mainRoom = json.optString("mainRoom").ifBlank { _session.value?.roomName.orEmpty() }
+        val roundNumber = json.optInt("roundNumber", 0)
+        val mode = json.optString("mode", "auto_shuffle")
+        val roomsArr = json.optJSONArray("rooms") ?: JSONArray()
+        val roomsList = mutableListOf<BreakoutRoomUi>()
+        for (i in 0 until roomsArr.length()) {
+            val r = roomsArr.optJSONObject(i) ?: continue
+            val id = r.optString("id").trim()
+            val name = r.optString("name").trim().ifBlank { "Room ${i + 1}" }
+            val lkName = r.optString("livekitRoomName").trim()
+            if (id.isNotBlank()) {
+                roomsList.add(
+                    BreakoutRoomUi(
+                        id = id,
+                        index = r.optInt("index", i + 1),
+                        name = name,
+                        livekitRoomName = lkName,
+                        occupantCount = r.optInt("occupantCount", 0),
+                        assignedCount = r.optInt("assignedCount", 0)
+                    )
+                )
+            }
+        }
+
+        val assignments = json.optJSONObject("assignments")
+        val myUid = _session.value?.userId.orEmpty()
+        val myLkId = room?.localParticipant?.identity?.value ?: localIdentity
+        val assignedRoomId = assignments?.let { map ->
+            listOf(myUid, myLkId, localIdentity)
+                .filter { it.isNotBlank() }
+                .firstNotNullOfOrNull { key -> map.optString(key).trim().ifBlank { null } }
+        }
+
+        val roundEndsAt = if (json.has("roundEndsAt") && !json.isNull("roundEndsAt")) {
+            json.optLong("roundEndsAt", 0L).takeIf { it > 0L }
+        } else null
+        val closingEndsAt = if (json.has("closingEndsAt") && !json.isNull("closingEndsAt")) {
+            json.optLong("closingEndsAt", 0L).takeIf { it > 0L }
+        } else null
+
+        val prevActive = _breakoutSession.value?.isActive == true
+        val parsed = BreakoutSessionUi(
+            mainRoom = mainRoom,
+            status = status,
+            roundNumber = roundNumber,
+            mode = mode,
+            rooms = roomsList,
+            assignedRoomIdForMe = assignedRoomId,
+            roundEndsAt = roundEndsAt,
+            closingEndsAt = closingEndsAt
+        )
+        _breakoutSession.value = parsed
+
+        json.optJSONObject("activeBroadcast")?.let { bc ->
+            showBreakoutBroadcastJson(bc)
+        }
+
+        if (!prevActive && parsed.isActive) {
+            showTemporaryBanner("Breakout rooms are open (${roomsList.size} rooms). Open Options to join.")
+        } else if (status == "closing" && _activeBreakoutRoom.value != null) {
+            showTemporaryBanner("Breakout rooms are closing soon. Return to the main room.")
+        } else if (status == "idle" && _activeBreakoutRoom.value != null) {
+            returnToMainRoom()
+        }
+    }
+
+    private fun showBreakoutBroadcastJson(bc: JSONObject) {
+        val message = bc.optString("message").trim()
+        if (message.isBlank()) return
+        val banner = BreakoutBroadcastUi(
+            id = bc.optString("id").ifBlank { UUID.randomUUID().toString() },
+            message = message,
+            senderName = bc.optString("senderName").ifBlank { "Host" },
+            sentAt = bc.optLong("sentAt", System.currentTimeMillis()),
+            expiresAt = bc.optLong("expiresAt", System.currentTimeMillis() + 18_000L)
+        )
+        _breakoutBroadcast.value = banner
+        broadcastClearJob?.cancel()
+        broadcastClearJob = viewModelScope.launch {
+            val remaining = (banner.expiresAt - System.currentTimeMillis()).coerceIn(6_000L, 25_000L)
+            delay(remaining)
+            if (_breakoutBroadcast.value?.id == banner.id) {
+                _breakoutBroadcast.value = null
+            }
+        }
+    }
+
     /**
-     * Speaks both the official Web LiveKit Chat protocol (`lk-chat` / `lk.chat`)
-     * and Backpack's cross-platform data channel protocol (`bp-profile`, `bp-chat`,
-     * `bp-reaction`, `bp-hand-raise`, `bp-screenshare-auth`, `bp-host-media-control`, `bp-room-ended`).
+     * Full cross-platform parity with Backpack Web `LiveKitCall.tsx`:
+     * Handles `lk-chat`/`lk.chat`, `bp-chat`, `bp-hand-state`, `bp-hand-raise`, `bp-lower-hand`,
+     * `bp-reaction`, `bp-caption`, `bp-moderators-sync`, `bp-screenshare-auth`, `bp-recording-auth`,
+     * `bp-host-media-control`, `bp-breakout-state`, `bp-breakout-broadcast`, `bp-breakout-deleted`,
+     * `bp-profile`, `bp-profile-request`, and `bp-room-ended`.
      */
     private fun handleDataPacket(
         bytes: ByteArray,
@@ -362,7 +841,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         val myLkIdentity = lkRoom.localParticipant.identity?.value ?: localIdentity
         val senderIdentity = sender?.identity?.value.orEmpty()
 
-        // 1. Official LiveKit Web <VideoConference /> Chat topic ("lk-chat" / "lk.chat")
+        // 1. LiveKit Chat topic ("lk-chat" / "lk.chat")
         if (topic.equals("lk-chat", ignoreCase = true) || topic.equals("lk.chat", ignoreCase = true)) {
             val parsedChat = runCatching { JSONObject(rawText) }.getOrNull()
             val text = parsedChat?.optString("message")?.ifBlank { null }
@@ -385,6 +864,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     id = msgId,
                     senderIdentity = senderIdentity,
                     senderName = resolvedSender,
+                    senderRole = parsedChat?.optString("role")?.trim()?.ifBlank { null },
                     text = text,
                     timestampMs = ts,
                     isLocal = senderIdentity == myLkIdentity
@@ -404,25 +884,34 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                 val id = parsed.optString("identity").trim().ifBlank { senderIdentity }
                 val name = parsed.optString("displayName").trim()
                     .ifBlank { parsed.optString("name").trim() }
+                val role = parsed.optString("role").trim()
                 if (id.isNotBlank() && name.isNotBlank() && !name.equals("Participant", ignoreCase = true)) {
                     remoteDisplayNames[id] = name
-                    refreshParticipants()
                 }
+                if (id.isNotBlank() && role.isNotBlank()) {
+                    remoteRoleLabels[id] = role
+                }
+                refreshParticipants()
             }
             "bp-profile-request" -> {
                 broadcastLocalProfile(lkRoom, currentSession)
             }
             "bp-chat", "chat", "chat-message" -> {
-                val text = parsed.optString("message").ifBlank { parsed.optString("text") }.trim()
+                val text = parsed.optString("text").ifBlank { parsed.optString("message") }.trim()
                 if (text.isBlank()) return
                 val id = parsed.optString("id").ifBlank {
                     "${senderIdentity}_${text.hashCode()}_${System.currentTimeMillis() / 2000L}"
                 }
-                val ts = parsed.optLong("timestamp", 0L).takeIf { it > 0L } ?: System.currentTimeMillis()
-                val explicitName = parsed.optString("senderName").trim()
+                val ts = parsed.optLong("createdAt", 0L).takeIf { it > 0L }
+                    ?: parsed.optLong("timestamp", 0L).takeIf { it > 0L }
+                    ?: System.currentTimeMillis()
+                val explicitName = parsed.optString("sender").trim()
+                    .ifBlank { parsed.optString("senderName").trim() }
                     .ifBlank { parsed.optString("displayName").trim() }
-                    .ifBlank { parsed.optString("sender").trim() }
-                val idKey = parsed.optString("identity").trim().ifBlank { senderIdentity }
+                val idKey = parsed.optString("senderId").trim()
+                    .ifBlank { parsed.optString("identity").trim() }
+                    .ifBlank { senderIdentity }
+                val role = parsed.optString("role").trim().ifBlank { null }
                 if (explicitName.isNotBlank() && idKey.isNotBlank()) {
                     remoteDisplayNames[idKey] = explicitName
                 }
@@ -435,25 +924,32 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                         id = id,
                         senderIdentity = idKey,
                         senderName = resolvedSender,
+                        senderRole = role,
                         text = text,
                         timestampMs = ts,
                         isLocal = idKey == myLkIdentity
                     )
                 )
             }
-            "bp-hand-raise", "hand-raise", "raise-hand" -> {
+            "bp-hand-state", "bp-hand-raise", "hand-raise", "raise-hand" -> {
                 val targetId = parsed.optString("identity").trim().ifBlank { senderIdentity }
                 val name = parsed.optString("displayName").trim()
                     .ifBlank { parsed.optString("name").trim() }
                 if (targetId.isNotBlank() && name.isNotBlank()) {
                     remoteDisplayNames[targetId] = name
                 }
-                val raised = parsed.optBoolean("raised", parsed.optBoolean("handRaised", true))
+                val raised = when {
+                    parsed.has("handRaised") -> parsed.optBoolean("handRaised", false)
+                    parsed.has("raised") -> parsed.optBoolean("raised", false)
+                    else -> true
+                }
                 if (targetId.isNotBlank()) {
-                    _raisedHands.value = if (raised) {
-                        _raisedHands.value + targetId
+                    if (raised) {
+                        _raisedHands.value = _raisedHands.value + targetId
+                        raisedHandOrderMap.putIfAbsent(targetId, System.currentTimeMillis())
                     } else {
-                        _raisedHands.value - targetId
+                        _raisedHands.value = _raisedHands.value - targetId
+                        raisedHandOrderMap.remove(targetId)
                     }
                     if (targetId == myLkIdentity) {
                         _isHandRaised.value = raised
@@ -467,11 +963,43 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     refreshParticipants()
                 }
             }
+            "bp-lower-hand" -> {
+                val applyToAll = parsed.optBoolean("applyToAll", false)
+                val targetId = parsed.optString("targetIdentity").trim()
+                val senderId = parsed.optString("senderIdentity").trim().ifBlank { senderIdentity }
+                val actorLabel = if (parsed.optString("senderRole").equals("Moderator", ignoreCase = true)) {
+                    "A moderator"
+                } else {
+                    "The host"
+                }
+                if (applyToAll) {
+                    val hadMyHandUp = _isHandRaised.value && senderId != myLkIdentity
+                    _raisedHands.value = emptySet()
+                    raisedHandOrderMap.clear()
+                    if (senderId != myLkIdentity) {
+                        _isHandRaised.value = false
+                        syncLocalLiveKitProfileAndHand(lkRoom, currentSession, false)
+                    }
+                    if (hadMyHandUp) {
+                        showTemporaryBanner("$actorLabel lowered all raised hands.")
+                    }
+                } else if (targetId.isNotBlank()) {
+                    _raisedHands.value = _raisedHands.value - targetId
+                    raisedHandOrderMap.remove(targetId)
+                    if (targetId == myLkIdentity && senderId != myLkIdentity) {
+                        _isHandRaised.value = false
+                        syncLocalLiveKitProfileAndHand(lkRoom, currentSession, false)
+                        showTemporaryBanner("$actorLabel lowered your hand.")
+                    }
+                }
+                refreshParticipants()
+            }
             "bp-reaction", "reaction", "emoji" -> {
                 val emoji = parsed.optString("emoji").trim()
                 if (emoji.isBlank()) return
                 val targetId = parsed.optString("identity").trim().ifBlank { senderIdentity }
-                val name = parsed.optString("displayName").trim()
+                val name = parsed.optString("senderName").trim()
+                    .ifBlank { parsed.optString("displayName").trim() }
                     .ifBlank { parsed.optString("name").trim() }
                 if (targetId.isNotBlank() && name.isNotBlank()) {
                     remoteDisplayNames[targetId] = name
@@ -491,6 +1019,40 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     )
                 )
             }
+            "bp-caption" -> {
+                val text = parsed.optString("text").trim()
+                if (text.isBlank()) return
+                val captionId = parsed.optString("id").ifBlank { UUID.randomUUID().toString() }
+                val id = parsed.optString("identity").trim().ifBlank { senderIdentity }
+                val speaker = parsed.optString("speaker").trim().ifBlank {
+                    sender?.let { resolveParticipantDisplayName(it, isLocal = false) }
+                        ?: cleanIdentityToName(id).ifBlank { "Speaker" }
+                }
+                val role = parsed.optString("role").trim().ifBlank { "Participant" }
+                val isFinal = parsed.optBoolean("isFinal", true)
+                val timestamp = parsed.optString("timestamp").trim().ifBlank {
+                    SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                }
+                val entry = CallCaptionEntry(
+                    id = captionId,
+                    identity = id,
+                    speaker = speaker,
+                    role = role,
+                    text = text,
+                    isFinal = isFinal,
+                    timestamp = timestamp
+                )
+                handleIncomingCaption(entry)
+            }
+            "bp-moderators-sync" -> {
+                parsed.optJSONArray("moderators")?.let { parseModeratorsArray(it) }
+            }
+            "bp-recording-auth" -> {
+                val mode = parsed.optString("mode").trim()
+                if (mode in listOf("none", "moderators", "all")) {
+                    _recordingPermissionMode.value = mode
+                }
+            }
             "bp-screenshare-auth" -> {
                 val nextSet = _authorizedScreenSharers.value.toMutableSet()
                 val arr = parsed.optJSONArray("authorizedIds")
@@ -506,16 +1068,23 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     if (parsed.optBoolean("allowed")) nextSet.add(targetId) else nextSet.remove(targetId)
                 }
                 _authorizedScreenSharers.value = nextSet
-                recomputeCanShareScreen()
+                recomputePermissions()
                 if (targetId == myLkIdentity && parsed.optBoolean("allowed", false)) {
                     showTemporaryBanner("The host allowed you to share your screen.")
                 }
             }
             "bp-host-media-control" -> {
-                if (currentSession.isHost) return
+                val senderIsHost = parsed.optBoolean("senderIsHost", true)
+                val isExempt = currentSession.isHost || (!senderIsHost && _canModerateCall.value && parsed.optBoolean("applyToAll", false))
+                if (isExempt) return
                 val applyToAll = parsed.optBoolean("applyToAll", false)
                 val targetId = parsed.optString("targetIdentity").trim()
                 if (applyToAll || targetId == myLkIdentity) {
+                    val actorLabel = if (parsed.optString("senderRole").equals("Moderator", ignoreCase = true)) {
+                        "A moderator"
+                    } else {
+                        "The host"
+                    }
                     val muteAudio = parsed.optBoolean("muteAudio", false)
                     val turnOffVideo = parsed.optBoolean("turnOffVideo", false)
                     viewModelScope.launch {
@@ -528,9 +1097,9 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                             _isCameraEnabled.value = false
                         }
                         val notice = when {
-                            muteAudio && turnOffVideo -> "The host muted your microphone and turned off your camera."
-                            muteAudio -> "The host muted your microphone."
-                            turnOffVideo -> "The host turned off your camera."
+                            muteAudio && turnOffVideo -> "$actorLabel muted your mic and turned off your camera."
+                            muteAudio -> "$actorLabel muted your microphone."
+                            turnOffVideo -> "$actorLabel turned off your camera."
                             else -> null
                         }
                         if (notice != null) showTemporaryBanner(notice)
@@ -538,8 +1107,20 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
+            "bp-breakout-state" -> {
+                parsed.optJSONObject("breakout")?.let { parseBreakoutStateJson(it) }
+            }
+            "bp-breakout-broadcast" -> {
+                parsed.optJSONObject("broadcast")?.let { showBreakoutBroadcastJson(it) }
+            }
+            "bp-breakout-deleted" -> {
+                _breakoutSession.value = null
+                _breakoutBroadcast.value = null
+                if (_activeBreakoutRoom.value != null) {
+                    returnToMainRoom()
+                }
+            }
             else -> {
-                // Fallback: some LiveKit clients send {"id": "...", "timestamp": ..., "message": "..."} without a topic
                 val fallbackMsg = parsed.optString("message").trim()
                 if (fallbackMsg.isNotBlank() && parsed.has("timestamp")) {
                     val msgId = parsed.optString("id").ifBlank {
@@ -562,6 +1143,27 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun handleIncomingCaption(entry: CallCaptionEntry) {
+        if (_captionsEnabled.value) {
+            _activeCaption.value = entry
+            captionClearJob?.cancel()
+            captionClearJob = viewModelScope.launch {
+                delay(5500L)
+                if (_activeCaption.value?.id == entry.id) {
+                    _activeCaption.value = null
+                }
+            }
+        }
+        val current = _liveCaptions.value.toMutableList()
+        val existingIdx = current.indexOfFirst { it.id == entry.id }
+        if (existingIdx >= 0) {
+            current[existingIdx] = entry
+        } else {
+            current.add(entry)
+        }
+        _liveCaptions.value = current.takeLast(MAX_CAPTIONS_HISTORY)
+    }
+
     private fun appendIncomingChatMessage(msg: CallChatMessage) {
         if (!seenChatIds.add(msg.id)) return
         _chatMessages.value = _chatMessages.value + msg
@@ -578,19 +1180,273 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun resolveLocalRoleLabel(): String {
+        val currentSession = _session.value ?: return "Participant"
+        return when {
+            currentSession.isHost -> "Host"
+            _isLocalModerator.value -> "Moderator"
+            currentSession.userRole == "guest_speaker" || currentSession.userRole == "speaker" -> "Speaker"
+            currentSession.userRole.equals("instructor", ignoreCase = true) -> "Instructor"
+            else -> "Participant"
+        }
+    }
+
+    private fun sanitizeLiveRoomName(name: String?): String {
+        val raw = (name ?: "backpack-live-class")
+            .lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9-]"), "-")
+            .replace(Regex("-+"), "-")
+            .replace(Regex("^-+|-+$"), "")
+        return raw.ifBlank { "backpack-live-class" }
+    }
+
+    private fun normalizeLiveRoomName(rawName: String?, courseId: String?): String {
+        if (!courseId.isNullOrBlank() &&
+            (rawName.isNullOrBlank() || rawName == "backpack-live-class" || rawName == "backpack-public-classroom")
+        ) {
+            val cleanCourse = sanitizeLiveRoomName(courseId)
+            return sanitizeLiveRoomName("course-backpack-$cleanCourse")
+        }
+        val base = sanitizeLiveRoomName(
+            rawName?.ifBlank { null } ?: if (!courseId.isNullOrBlank()) "course-backpack-$courseId" else "backpack-live-class"
+        )
+        if (base.startsWith("course-backpack-")) {
+            val sessionIdx = base.indexOf("-session-")
+            if (sessionIdx > "course-backpack-".length) {
+                return base.substring(0, sessionIdx)
+            }
+        }
+        return base
+    }
+
+    private fun getSafeRoomDocKey(roomName: String?, courseId: String?): String {
+        val normalized = normalizeLiveRoomName(roomName, courseId)
+        val safe = normalized.replace(Regex("[/#?\\[\\]*]+"), "_").take(120)
+        return safe.ifBlank { "default_room" }
+    }
+
+    private fun getSafeCloudDocId(rawId: String?, prefix: String): String {
+        val cleaned = rawId.orEmpty().trim().replace(Regex("[^a-zA-Z0-9_-]"), "_").take(100)
+        if (cleaned.isNotBlank()) return cleaned
+        return "${prefix}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+    }
+
+    private fun startCloudRoomChatSync(rawRoomName: String?, courseId: String?) {
+        val roomKey = getSafeRoomDocKey(rawRoomName, courseId)
+        if (roomKey == activeCloudChatRoomKey && cloudChatListener != null) return
+        stopCloudRoomChatSync()
+        activeCloudChatRoomKey = roomKey
+        initialCloudChatHydrated = false
+
+        runCatching {
+            cloudChatListener = firestore
+                .collection("webrtc_rooms")
+                .document(roomKey)
+                .collection("messages")
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limitToLast(150)
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null) return@addSnapshotListener
+                    val myLkId = room?.localParticipant?.identity?.value ?: localIdentity
+                    val myUid = _session.value?.userId.orEmpty()
+                    val isInitialBatch = !initialCloudChatHydrated
+                    initialCloudChatHydrated = true
+
+                    val incoming = snap.documents.mapNotNull { doc ->
+                        val text = (doc.getString("text") ?: "").trim()
+                        if (text.isBlank()) return@mapNotNull null
+                        val id = (doc.getString("id") ?: doc.id).trim().ifBlank { doc.id }
+                        val sender = (doc.getString("sender") ?: "Participant").trim().ifBlank { "Participant" }
+                        val senderId = (doc.getString("senderId") ?: "").trim()
+                        val role = doc.getString("role")?.trim()?.ifBlank { null }
+                        val createdAt = (doc.get("createdAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+                        val isSys = doc.getBoolean("isSystem") ?: false
+                        val isLocalMsg = (senderId.isNotBlank() && (senderId == myLkId || senderId == localIdentity || (myUid.isNotBlank() && senderId == myUid)))
+                        CallChatMessage(
+                            id = id,
+                            senderIdentity = senderId.ifBlank { sender },
+                            senderName = sender,
+                            senderRole = role,
+                            text = text,
+                            timestampMs = createdAt,
+                            isLocal = isLocalMsg,
+                            isSystem = isSys
+                        )
+                    }
+
+                    if (incoming.isEmpty()) return@addSnapshotListener
+                    var changed = false
+                    val merged = _chatMessages.value.toMutableList()
+                    for (msg in incoming) {
+                        if (seenChatIds.add(msg.id)) {
+                            merged.add(msg)
+                            changed = true
+                            if (!isInitialBatch && !isChatOpen && !msg.isLocal && !msg.isSystem) {
+                                _unreadChatCount.value = _unreadChatCount.value + 1
+                                _latestChatToast.value = msg
+                                toastClearJob?.cancel()
+                                toastClearJob = viewModelScope.launch {
+                                    delay(4500L)
+                                    if (_latestChatToast.value?.id == msg.id) {
+                                        _latestChatToast.value = null
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (changed) {
+                        _chatMessages.value = merged.sortedBy { it.timestampMs }
+                    }
+                }
+        }.onFailure { e ->
+            Log.w("LiveCallViewModel", "Cloud room chat listener failed", e)
+        }
+    }
+
+    private fun stopCloudRoomChatSync() {
+        runCatching { cloudChatListener?.remove() }
+        cloudChatListener = null
+        activeCloudChatRoomKey = ""
+        initialCloudChatHydrated = false
+    }
+
+    private fun saveChatToCloudRoom(
+        msgId: String,
+        senderName: String,
+        senderId: String,
+        roleLabel: String,
+        text: String,
+        timeStr: String,
+        createdAt: Long
+    ) {
+        val currentSession = _session.value ?: return
+        val rawRoom = _activeBreakoutRoom.value?.livekitRoomName?.ifBlank { null } ?: currentSession.roomName
+        val roomKey = getSafeRoomDocKey(rawRoom, currentSession.courseId)
+        val docId = getSafeCloudDocId(msgId, "msg")
+        val payload = hashMapOf<String, Any?>(
+            "id" to docId,
+            "sender" to senderName.take(120),
+            "senderId" to senderId.take(120),
+            "role" to roleLabel.take(60),
+            "text" to text.take(2000),
+            "time" to timeStr.take(32),
+            "createdAt" to createdAt,
+            "isSystem" to false,
+            "courseId" to currentSession.courseId?.ifBlank { null },
+            "eventId" to currentSession.eventId?.ifBlank { null }
+        )
+        runCatching {
+            firestore.collection("webrtc_rooms")
+                .document(roomKey)
+                .collection("messages")
+                .document(docId)
+                .set(payload, SetOptions.merge())
+
+            val now = System.currentTimeMillis()
+            if (now - lastRoomMetadataTouchMs > 15_000L) {
+                lastRoomMetadataTouchMs = now
+                firestore.collection("webrtc_rooms")
+                    .document(roomKey)
+                    .set(
+                        hashMapOf(
+                            "roomName" to normalizeLiveRoomName(rawRoom, currentSession.courseId),
+                            "courseId" to currentSession.courseId?.ifBlank { null },
+                            "eventId" to currentSession.eventId?.ifBlank { null },
+                            "lastActivityAt" to now
+                        ),
+                        SetOptions.merge()
+                    )
+            }
+        }.onFailure { e ->
+            Log.w("LiveCallViewModel", "Failed to persist live room chat message", e)
+        }
+    }
+
+    private fun syncLocalLiveKitProfileAndHand(lkRoom: Room, session: LiveCallSession, raised: Boolean) {
+        val displayName = resolveLocalDisplayName().take(80)
+        val role = resolveLocalRoleLabel().take(40)
+        val isSpeaker = session.userRole == "guest_speaker" || session.userRole == "speaker"
+        val attrs = mapOf(
+            "bp_name" to displayName,
+            "bp_role" to role,
+            "bp_speaker" to if (isSpeaker) "1" else "0",
+            "bp_guest" to "0",
+            "bp_orient" to "portrait",
+            "bp_hand" to if (raised) "1" else "0"
+        )
+        val metaJson = JSONObject().apply {
+            put("displayName", displayName)
+            put("role", role)
+            put("isHost", session.isHost)
+            put("isGuestSpeaker", isSpeaker)
+            put("isGuest", false)
+            put("cameraOrientation", "portrait")
+            put("handRaised", raised)
+        }.toString()
+
+        viewModelScope.launch {
+            runCatching { lkRoom.localParticipant.updateAttributes(attrs) }
+            runCatching { lkRoom.localParticipant.updateMetadata(metaJson) }
+        }
+    }
+
+    private fun syncRemoteParticipantMetadataAndAttributes(participant: Participant) {
+        val identity = participant.identity?.value.orEmpty()
+        if (identity.isBlank()) return
+        val myLkId = room?.localParticipant?.identity?.value ?: localIdentity
+        if (identity == myLkId) return
+
+        val attrs = participant.attributes
+        val attrName = attrs["bp_name"]?.trim()?.takeIf { it.isNotBlank() && !it.equals("Participant", ignoreCase = true) }
+        if (attrName != null) remoteDisplayNames[identity] = attrName
+        val attrRole = attrs["bp_role"]?.trim()?.takeIf { it.isNotBlank() }
+        if (attrRole != null) remoteRoleLabels[identity] = attrRole
+
+        var resolvedHand: Boolean? = when (attrs["bp_hand"]) {
+            "1" -> true
+            "0" -> false
+            else -> null
+        }
+        if (resolvedHand == null && !participant.metadata.isNullOrBlank()) {
+            val json = runCatching { JSONObject(participant.metadata!!) }.getOrNull()
+            if (json != null && json.has("handRaised")) {
+                resolvedHand = json.optBoolean("handRaised", false)
+            }
+            val metaName = json?.optString("displayName")?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("Participant", ignoreCase = true) }
+            if (metaName != null) remoteDisplayNames[identity] = metaName
+            val metaRole = json?.optString("role")?.trim()?.takeIf { it.isNotBlank() }
+            if (metaRole != null) remoteRoleLabels[identity] = metaRole
+        }
+
+        if (resolvedHand != null) {
+            val wasRaised = identity in _raisedHands.value
+            if (resolvedHand && !wasRaised) {
+                _raisedHands.value = _raisedHands.value + identity
+                raisedHandOrderMap.putIfAbsent(identity, System.currentTimeMillis())
+            } else if (!resolvedHand && wasRaised) {
+                _raisedHands.value = _raisedHands.value - identity
+                raisedHandOrderMap.remove(identity)
+            }
+        }
+    }
+
     fun sendChatMessage(rawText: String) {
         val text = rawText.trim()
         if (text.isBlank()) return
         val lkRoom = room ?: return
         val myId = lkRoom.localParticipant.identity?.value ?: localIdentity
         val myName = resolveLocalDisplayName()
+        val roleLabel = resolveLocalRoleLabel()
         val now = System.currentTimeMillis()
-        val msgId = UUID.randomUUID().toString()
+        val msgId = "bpchat_${now}_${UUID.randomUUID().toString().take(6)}"
+        val timeStr = SimpleDateFormat("h:mm a", Locale.US).format(Date(now))
 
         val localMsg = CallChatMessage(
             id = msgId,
             senderIdentity = myId,
             senderName = myName,
+            senderRole = roleLabel,
             text = text,
             timestampMs = now,
             isLocal = true
@@ -598,24 +1454,36 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         seenChatIds.add(msgId)
         _chatMessages.value = _chatMessages.value + localMsg
 
+        // 1. Persist to Web's exact Firestore path (`webrtc_rooms/{safeRoomKey}/messages/{docId}`)
+        saveChatToCloudRoom(
+            msgId = msgId,
+            senderName = myName,
+            senderId = myId,
+            roleLabel = roleLabel,
+            text = text,
+            timeStr = timeStr,
+            createdAt = now
+        )
+
         viewModelScope.launch {
             runCatching {
-                // Official LiveKit Web <VideoConference /> chat packet on "lk-chat" topic
-                val lkChatPayload = JSONObject().apply {
+                // 2. Real-time Backpack Web LiveKit DataChannel protocol (`bp-chat`)
+                val bpChatPayload = JSONObject().apply {
+                    put("kind", "bp-chat")
                     put("id", msgId)
-                    put("timestamp", now)
-                    put("message", text)
-                    put("senderName", myName)
+                    put("sender", myName)
+                    put("senderId", myId)
+                    put("role", roleLabel)
+                    put("text", text)
+                    put("time", timeStr)
+                    put("createdAt", now)
                 }.toString().toByteArray(Charsets.UTF_8)
-
                 lkRoom.localParticipant.publishData(
-                    data = lkChatPayload,
-                    reliability = DataPublishReliability.RELIABLE,
-                    topic = "lk-chat"
+                    data = bpChatPayload,
+                    reliability = DataPublishReliability.RELIABLE
                 )
             }.onFailure { err ->
-                Log.w("LiveCallViewModel", "Failed to publish chat message", err)
-                showTemporaryBanner("Could not deliver message. Check connection.")
+                Log.w("LiveCallViewModel", "Failed to publish chat message over data channel", err)
             }
         }
     }
@@ -625,8 +1493,15 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         val next = !_isHandRaised.value
         val myId = lkRoom.localParticipant.identity?.value ?: localIdentity
         _isHandRaised.value = next
-        _raisedHands.value = if (next) _raisedHands.value + myId else _raisedHands.value - myId
+        if (next) {
+            _raisedHands.value = _raisedHands.value + myId
+            raisedHandOrderMap.putIfAbsent(myId, System.currentTimeMillis())
+        } else {
+            _raisedHands.value = _raisedHands.value - myId
+            raisedHandOrderMap.remove(myId)
+        }
         refreshParticipants()
+        _session.value?.let { syncLocalLiveKitProfileAndHand(lkRoom, it, next) }
         publishHandRaiseState(lkRoom, next)
         showTemporaryBanner(if (next) "✋ You raised your hand" else "You lowered your hand", 2500L)
     }
@@ -634,12 +1509,16 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
     private fun publishHandRaiseState(lkRoom: Room, raised: Boolean) {
         val myId = lkRoom.localParticipant.identity?.value ?: localIdentity
         val myName = resolveLocalDisplayName()
+        val roleLabel = resolveLocalRoleLabel()
         viewModelScope.launch {
             runCatching {
+                // Exact Backpack Web protocol (`bp-hand-state`)
                 val payload = JSONObject().apply {
-                    put("kind", "bp-hand-raise")
+                    put("kind", "bp-hand-state")
                     put("identity", myId)
                     put("displayName", myName)
+                    put("role", roleLabel)
+                    put("handRaised", raised)
                     put("raised", raised)
                     put("timestamp", System.currentTimeMillis())
                 }.toString().toByteArray(Charsets.UTF_8)
@@ -652,7 +1531,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         val lkRoom = room ?: return
         val myId = lkRoom.localParticipant.identity?.value ?: localIdentity
         val myName = resolveLocalDisplayName()
-        val reactionId = UUID.randomUUID().toString()
+        val reactionId = "rx_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(5)}"
         val now = System.currentTimeMillis()
 
         showReactionBurst(
@@ -667,10 +1546,12 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
 
         viewModelScope.launch {
             runCatching {
+                // Exact Backpack Web protocol (`bp-reaction` with `senderName`)
                 val payload = JSONObject().apply {
                     put("kind", "bp-reaction")
                     put("id", reactionId)
                     put("identity", myId)
+                    put("senderName", myName)
                     put("displayName", myName)
                     put("emoji", emoji)
                     put("timestamp", now)
@@ -712,7 +1593,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     put("kind", "bp-profile")
                     put("identity", lkRoom.localParticipant.identity?.value ?: localIdentity)
                     put("displayName", displayName)
-                    put("role", session.userRole)
+                    put("role", resolveLocalRoleLabel())
                 }.toString().toByteArray(Charsets.UTF_8)
                 lkRoom.localParticipant.publishData(payload, DataPublishReliability.RELIABLE)
             }
@@ -752,25 +1633,104 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // Host moderation actions (identical to Web LiveKitParticipantsPanel)
+    private fun publishModeratorsSync(lkRoom: Room, list: List<RoomModeratorEntry>) {
+        viewModelScope.launch {
+            runCatching {
+                val arr = JSONArray()
+                list.forEach { mod ->
+                    arr.put(
+                        JSONObject().apply {
+                            put("id", mod.id)
+                            if (!mod.userId.isNullOrBlank()) put("userId", mod.userId)
+                            put("displayName", mod.displayName)
+                            put("grantedAt", mod.grantedAt)
+                            if (!mod.grantedBy.isNullOrBlank()) put("grantedBy", mod.grantedBy)
+                        }
+                    )
+                }
+                val json = JSONObject().apply {
+                    put("kind", "bp-moderators-sync")
+                    put("moderators", arr)
+                }
+                lkRoom.localParticipant.publishData(
+                    json.toString().toByteArray(Charsets.UTF_8),
+                    DataPublishReliability.RELIABLE
+                )
+            }
+        }
+    }
+
+    // Host & Moderator actions (full Web LiveKitParticipantsPanel parity)
     fun toggleParticipantScreenShareAuth(targetIdentity: String, allow: Boolean) {
         val lkRoom = room ?: return
-        if (_session.value?.isHost != true) return
+        if (!_canModerateCall.value) return
         val next = _authorizedScreenSharers.value.toMutableSet()
         if (allow) next.add(targetIdentity) else next.remove(targetIdentity)
         _authorizedScreenSharers.value = next
         publishScreenShareAuth(lkRoom, next, targetIdentity, allow)
     }
 
+    fun toggleParticipantModerator(target: CallParticipantUi) {
+        val lkRoom = room ?: return
+        if (_session.value?.isHost != true || target.isLocal) return
+        val current = _moderators.value.toMutableList()
+        val existingIdx = current.indexOfFirst { matchesModerator(it, target.identity, null, target.name) }
+        if (existingIdx >= 0) {
+            current.removeAt(existingIdx)
+            showTemporaryBanner("Removed ${target.name} as Moderator.")
+        } else {
+            if (current.size >= MAX_MODERATORS) {
+                showTemporaryBanner("Maximum $MAX_MODERATORS moderators reached.")
+                return
+            }
+            current.add(
+                RoomModeratorEntry(
+                    id = target.identity,
+                    displayName = target.name,
+                    grantedAt = System.currentTimeMillis(),
+                    grantedBy = resolveLocalDisplayName()
+                )
+            )
+            showTemporaryBanner("${target.name} is now a Moderator.")
+        }
+        _moderators.value = current
+        publishModeratorsSync(lkRoom, current)
+        refreshParticipants()
+    }
+
     fun muteParticipant(targetIdentity: String) {
         val lkRoom = room ?: return
-        if (_session.value?.isHost != true) return
+        if (!_canModerateCall.value) return
+        val isHost = _session.value?.isHost == true
         viewModelScope.launch {
             runCatching {
                 val json = JSONObject().apply {
                     put("kind", "bp-host-media-control")
                     put("targetIdentity", targetIdentity)
                     put("muteAudio", true)
+                    put("senderIsHost", isHost)
+                    put("senderRole", if (isHost) "Host" else "Moderator")
+                }
+                lkRoom.localParticipant.publishData(
+                    json.toString().toByteArray(Charsets.UTF_8),
+                    DataPublishReliability.RELIABLE
+                )
+            }
+        }
+    }
+
+    fun turnOffParticipantCamera(targetIdentity: String) {
+        val lkRoom = room ?: return
+        if (!_canModerateCall.value) return
+        val isHost = _session.value?.isHost == true
+        viewModelScope.launch {
+            runCatching {
+                val json = JSONObject().apply {
+                    put("kind", "bp-host-media-control")
+                    put("targetIdentity", targetIdentity)
+                    put("turnOffVideo", true)
+                    put("senderIsHost", isHost)
+                    put("senderRole", if (isHost) "Host" else "Moderator")
                 }
                 lkRoom.localParticipant.publishData(
                     json.toString().toByteArray(Charsets.UTF_8),
@@ -782,19 +1742,77 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
 
     fun muteAllParticipants() {
         val lkRoom = room ?: return
-        if (_session.value?.isHost != true) return
+        if (!_canModerateCall.value) return
+        val isHost = _session.value?.isHost == true
         viewModelScope.launch {
             runCatching {
                 val json = JSONObject().apply {
                     put("kind", "bp-host-media-control")
                     put("applyToAll", true)
                     put("muteAudio", true)
+                    put("senderIsHost", isHost)
+                    put("senderRole", if (isHost) "Host" else "Moderator")
                 }
                 lkRoom.localParticipant.publishData(
                     json.toString().toByteArray(Charsets.UTF_8),
                     DataPublishReliability.RELIABLE
                 )
                 showTemporaryBanner("Muted all participants.")
+            }
+        }
+    }
+
+    fun lowerParticipantHand(targetIdentity: String) {
+        val lkRoom = room ?: return
+        if (!_canModerateCall.value) return
+        val isHost = _session.value?.isHost == true
+        val myId = lkRoom.localParticipant.identity?.value ?: localIdentity
+        _raisedHands.value = _raisedHands.value - targetIdentity
+        raisedHandOrderMap.remove(targetIdentity)
+        if (targetIdentity == myId) _isHandRaised.value = false
+        refreshParticipants()
+        viewModelScope.launch {
+            runCatching {
+                val json = JSONObject().apply {
+                    put("kind", "bp-lower-hand")
+                    put("targetIdentity", targetIdentity)
+                    put("applyToAll", false)
+                    put("senderIdentity", myId)
+                    put("senderName", resolveLocalDisplayName())
+                    put("senderRole", if (isHost) "Host" else "Moderator")
+                }
+                lkRoom.localParticipant.publishData(
+                    json.toString().toByteArray(Charsets.UTF_8),
+                    DataPublishReliability.RELIABLE
+                )
+            }
+        }
+    }
+
+    fun lowerAllHands() {
+        val lkRoom = room ?: return
+        if (!_canModerateCall.value) return
+        val isHost = _session.value?.isHost == true
+        val myId = lkRoom.localParticipant.identity?.value ?: localIdentity
+        _raisedHands.value = emptySet()
+        raisedHandOrderMap.clear()
+        _isHandRaised.value = false
+        refreshParticipants()
+        viewModelScope.launch {
+            runCatching {
+                val json = JSONObject().apply {
+                    put("kind", "bp-lower-hand")
+                    put("targetIdentity", JSONObject.NULL)
+                    put("applyToAll", true)
+                    put("senderIdentity", myId)
+                    put("senderName", resolveLocalDisplayName())
+                    put("senderRole", if (isHost) "Host" else "Moderator")
+                }
+                lkRoom.localParticipant.publishData(
+                    json.toString().toByteArray(Charsets.UTF_8),
+                    DataPublishReliability.RELIABLE
+                )
+                showTemporaryBanner("Lowered all raised hands.")
             }
         }
     }
@@ -819,6 +1837,8 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         lkRoom.remoteParticipants.values
             .sortedWith(
                 compareByDescending<Participant> { it.identity?.value in _raisedHands.value }
+                    .thenBy { raisedHandOrderMap[it.identity?.value] ?: Long.MAX_VALUE }
+                    .thenByDescending { it.isSpeaking }
                     .thenBy { resolveParticipantDisplayName(it, isLocal = false).lowercase() }
             )
             .forEach { remote ->
@@ -827,10 +1847,19 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         _participants.value = list
     }
 
+    private fun mapConnectionQuality(quality: ConnectionQuality): CallConnectionQuality {
+        return when (quality) {
+            ConnectionQuality.EXCELLENT -> CallConnectionQuality.EXCELLENT
+            ConnectionQuality.GOOD -> CallConnectionQuality.GOOD
+            ConnectionQuality.POOR -> CallConnectionQuality.POOR
+            ConnectionQuality.LOST -> CallConnectionQuality.LOST
+            ConnectionQuality.UNKNOWN -> CallConnectionQuality.UNKNOWN
+        }
+    }
+
     private fun cleanIdentityToName(identity: String): String {
         val trimmed = identity.trim()
         if (trimmed.isBlank()) return ""
-        // Strip trailing instance suffix such as "Ekene Nwosu - 48291" or "Ekene_48291"
         val strippedDash = trimmed.replace(Regex("\\s*-\\s*\\d{3,6}$"), "").trim()
         if (strippedDash.isNotBlank() && !strippedDash.equals("Participant", ignoreCase = true)) {
             if (strippedDash.contains("@")) {
@@ -841,13 +1870,19 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         return ""
     }
 
-    private fun extractNameFromMetadata(metadata: String?): String? {
+    private fun extractMetaField(metadata: String?, vararg keys: String): String? {
         if (metadata.isNullOrBlank()) return null
         val json = runCatching { JSONObject(metadata) }.getOrNull() ?: return null
-        return listOf("displayName", "name", "userName", "fullName")
-            .firstNotNullOfOrNull { key ->
-                json.optString(key).trim().takeIf { it.isNotBlank() && !it.equals("Participant", ignoreCase = true) }
-            }
+        return keys.firstNotNullOfOrNull { key ->
+            json.optString(key).trim().takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun extractIsHostFromMeta(metadata: String?): Boolean {
+        if (metadata.isNullOrBlank()) return false
+        val json = runCatching { JSONObject(metadata) }.getOrNull() ?: return false
+        return json.optBoolean("isHost", false) ||
+            json.optString("role").equals("host", ignoreCase = true)
     }
 
     private fun resolveParticipantDisplayName(participant: Participant, isLocal: Boolean): String {
@@ -863,7 +1898,8 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
             ?.takeIf { it.isNotBlank() && !it.equals("Participant", ignoreCase = true) }
         if (fromLkName != null) return fromLkName
 
-        val fromMeta = extractNameFromMetadata(participant.metadata)
+        val fromMeta = extractMetaField(participant.metadata, "displayName", "name", "userName", "fullName")
+            ?.takeIf { !it.equals("Participant", ignoreCase = true) }
         if (fromMeta != null) return fromMeta
 
         val fromIdentity = cleanIdentityToName(identity)
@@ -874,7 +1910,9 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
 
     private fun buildParticipantUi(participant: Participant, isLocal: Boolean): CallParticipantUi {
         val camPub = participant.getTrackPublication(Track.Source.CAMERA)
-        val camTrack = if (camPub != null && !camPub.muted) camPub.track as? VideoTrack else null
+        val camTrack = if (!_isAudioOnlyMode.value && camPub != null && !camPub.muted) {
+            camPub.track as? VideoTrack
+        } else null
 
         val screenPub = participant.getTrackPublication(Track.Source.SCREEN_SHARE)
         val screenTrack = if (screenPub != null && !screenPub.muted) screenPub.track as? VideoTrack else null
@@ -886,6 +1924,37 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         val displayName = resolveParticipantDisplayName(participant, isLocal)
         val handRaised = if (isLocal) _isHandRaised.value else identity in _raisedHands.value
 
+        val isParticipantHost = if (isLocal) {
+            _session.value?.isHost == true
+        } else {
+            extractIsHostFromMeta(participant.metadata) ||
+                remoteRoleLabels[identity].equals("Host", ignoreCase = true)
+        }
+        val isParticipantMod = if (isLocal) {
+            _isLocalModerator.value
+        } else {
+            _moderators.value.any { matchesModerator(it, identity, null, displayName) }
+        }
+        val rawRole = if (isLocal) {
+            resolveLocalRoleLabel()
+        } else {
+            when {
+                isParticipantHost -> "Host"
+                isParticipantMod -> "Mod"
+                else -> remoteRoleLabels[identity]
+                    ?: extractMetaField(participant.metadata, "role")
+                        ?.replace("_", " ")
+                        ?.replaceFirstChar { it.uppercase() }
+            }
+        }
+        val badgeRole = when {
+            isParticipantHost -> "Host"
+            isParticipantMod -> "Mod"
+            rawRole.equals("guest speaker", ignoreCase = true) || rawRole.equals("speaker", ignoreCase = true) -> "Speaker"
+            rawRole.equals("instructor", ignoreCase = true) -> "Instructor"
+            else -> null
+        }
+
         return CallParticipantUi(
             sid = participant.sid.value.ifBlank { if (isLocal) "local" else identity },
             identity = identity,
@@ -894,7 +1963,12 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
             isSpeaking = participant.isSpeaking,
             isMicMuted = isMuted,
             isHandRaised = handRaised,
+            handRaisedOrder = raisedHandOrderMap[identity] ?: Long.MAX_VALUE,
             activeReaction = participantReactions[identity],
+            roleLabel = badgeRole,
+            isHost = isParticipantHost,
+            isModerator = isParticipantMod,
+            connectionQuality = mapConnectionQuality(participant.connectionQuality),
             cameraTrack = camTrack,
             screenShareTrack = screenTrack
         )
@@ -917,6 +1991,10 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleCamera() {
         val lkRoom = room ?: return
+        if (_isAudioOnlyMode.value) {
+            showTemporaryBanner("Turn off Audio-Only Data Saver to enable your camera.")
+            return
+        }
         val next = !_isCameraEnabled.value
         viewModelScope.launch {
             runCatching { lkRoom.localParticipant.setCameraEnabled(next) }
@@ -952,10 +2030,6 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /**
-     * Starts actual Android screen sharing ONLY when authorized by Web role rules
-     * (Host, Guest Speaker, or explicitly granted via `bp-screenshare-auth`).
-     */
     fun startScreenShare(mediaProjectionResultData: Intent) {
         val lkRoom = room ?: return
         if (!_canShareScreen.value) {
@@ -1006,6 +2080,21 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun leaveCall() {
+        val currentSession = _session.value
+        if (_activeBreakoutRoom.value != null && currentSession != null) {
+            viewModelScope.launch {
+                LiveKitTokenClient.notifyLeaveBreakoutRoom(
+                    mainRoomName = currentSession.roomName,
+                    participantIdentity = localIdentity,
+                    participantName = resolveLocalDisplayName(),
+                    userId = currentSession.userId,
+                    role = currentSession.userRole,
+                    isHost = currentSession.isHost,
+                    courseId = currentSession.courseId,
+                    eventId = currentSession.eventId
+                )
+            }
+        }
         cleanupRoomInternal()
         _uiState.value = LiveCallUiState.Ended
     }
@@ -1043,27 +2132,44 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         _uiState.value = LiveCallUiState.Idle
     }
 
-    private fun cleanupRoomInternal() {
-        durationTimerJob?.cancel()
-        durationTimerJob = null
+    private fun disconnectRoomOnly() {
         roomEventsJob?.cancel()
         roomEventsJob = null
+        val oldRoom = room
+        room = null
+        _participants.value = emptyList()
+        _isScreenSharing.value = false
+        ScreenShareForegroundService.stop(appContext)
+        runCatching { oldRoom?.disconnect() }
+        runCatching { oldRoom?.release() }
+    }
+
+    private fun cleanupRoomInternal() {
+        stopCloudRoomChatSync()
+        durationTimerJob?.cancel()
+        durationTimerJob = null
         toastClearJob?.cancel()
         toastClearJob = null
         statusBannerClearJob?.cancel()
         statusBannerClearJob = null
-        val oldRoom = room
-        room = null
+        captionClearJob?.cancel()
+        captionClearJob = null
+        broadcastClearJob?.cancel()
+        broadcastClearJob = null
+        disconnectRoomOnly()
         isChatOpen = false
         remoteDisplayNames.clear()
+        remoteRoleLabels.clear()
         participantReactions.clear()
+        raisedHandOrderMap.clear()
         seenChatIds.clear()
-        _participants.value = emptyList()
         _isMicEnabled.value = false
         _isCameraEnabled.value = false
-        _isScreenSharing.value = false
         _authorizedScreenSharers.value = emptySet()
         _canShareScreen.value = false
+        _moderators.value = emptyList()
+        _isLocalModerator.value = false
+        _canModerateCall.value = false
         _statusBanner.value = null
         _chatMessages.value = emptyList()
         _unreadChatCount.value = 0
@@ -1071,9 +2177,17 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         _isHandRaised.value = false
         _raisedHands.value = emptySet()
         _activeReactions.value = emptyList()
-        ScreenShareForegroundService.stop(appContext)
-        runCatching { oldRoom?.disconnect() }
-        runCatching { oldRoom?.release() }
+        _pinnedParticipantIdentity.value = null
+        _stageLayoutMode.value = StageLayoutMode.AUTO
+        _isAudioOnlyMode.value = false
+        _localConnectionQuality.value = CallConnectionQuality.UNKNOWN
+        _liveCaptions.value = emptyList()
+        _activeCaption.value = null
+        _recordingPermissionMode.value = "none"
+        _breakoutSession.value = null
+        _activeBreakoutRoom.value = null
+        _breakoutBroadcast.value = null
+        _isSwitchingBreakout.value = false
     }
 
     override fun onCleared() {

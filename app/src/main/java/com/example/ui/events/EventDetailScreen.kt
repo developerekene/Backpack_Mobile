@@ -88,6 +88,7 @@ fun EventDetailScreen(
     }
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val prefs = LocalAppPreferences.current
@@ -145,6 +146,10 @@ fun EventDetailScreen(
                         }
                         IconButton(onClick = { showDeleteConfirm = true }, modifier = Modifier.testTag("event_detail_delete_btn")) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete Event", tint = BackpackStatusRed)
+                        }
+                    } else {
+                        IconButton(onClick = { showReportDialog = true }, modifier = Modifier.testTag("event_detail_report_btn")) {
+                            Icon(Icons.Default.Flag, contentDescription = "Report Event")
                         }
                     }
                 }
@@ -734,6 +739,18 @@ fun EventDetailScreen(
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (showReportDialog) {
+        com.example.ui.profile.ReportAbuseDialog(
+            reporter = userProfile,
+            targetType = "event",
+            targetId = event.id,
+            targetTitle = event.title,
+            targetOwnerId = event.orgId ?: event.createdBy.id,
+            targetOwnerName = event.orgName ?: event.createdBy.name,
+            onDismiss = { showReportDialog = false }
         )
     }
 }

@@ -187,6 +187,8 @@ fun IncomingChatToastOverlay(
 @Composable
 fun EmojiReactionPickerBar(
     visible: Boolean,
+    isHandRaised: Boolean = false,
+    onToggleHandRaise: (() -> Unit)? = null,
     onSelectEmoji: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -211,8 +213,45 @@ fun EmojiReactionPickerBar(
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (onToggleHandRaise != null) {
+                    Surface(
+                        onClick = {
+                            onToggleHandRaise()
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isHandRaised) Color(0xFFF59E0B) else BackpackPrimaryBlue.copy(alpha = 0.25f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isHandRaised) Color(0xFFFDE68A) else BackpackPrimaryBrightBlue.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("live_call_picker_hand_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(text = "✋", fontSize = 16.sp)
+                            Text(
+                                text = if (isHandRaised) "Lower" else "Raise",
+                                color = if (isHandRaised) Color(0xFF0F172A) else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(26.dp)
+                            .background(BackpackDarkBorder)
+                    )
+                }
                 CALL_EMOJI_OPTIONS.forEachIndexed { idx, emoji ->
                     Box(
                         modifier = Modifier
@@ -371,6 +410,30 @@ fun LiveCallChatSheet(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
+                                val roleBadge = msg.senderRole?.takeIf {
+                                    it.equals("Host", ignoreCase = true) ||
+                                        it.equals("Moderator", ignoreCase = true) ||
+                                        it.equals("Speaker", ignoreCase = true) ||
+                                        it.equals("Instructor", ignoreCase = true)
+                                }
+                                if (roleBadge != null) {
+                                    Surface(
+                                        color = if (roleBadge.equals("Host", ignoreCase = true)) {
+                                            BackpackPrimaryBrightBlue.copy(alpha = 0.22f)
+                                        } else {
+                                            BackpackDarkCardNested
+                                        },
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Text(
+                                            text = if (roleBadge.equals("Moderator", ignoreCase = true)) "Mod" else roleBadge,
+                                            color = BackpackSkyAccent,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = timeFormatter.format(Date(msg.timestampMs)),
                                     color = BackpackDarkTextMuted.copy(alpha = 0.75f),

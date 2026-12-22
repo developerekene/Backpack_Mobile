@@ -720,6 +720,75 @@ class CoursesViewModel(application: Application) : AndroidViewModel(application)
     }
     fun clearFeedback() { _actionFeedback.value = null }
 
+    fun createCourse(
+        targetOrgUid: String,
+        title: String,
+        subtitle: String,
+        description: String,
+        category: String,
+        pacing: String,
+        price: Double,
+        currency: String,
+        fundingModel: String,
+        durationWeeks: Int?,
+        totalHours: Int?,
+        language: String,
+        qualificationTitle: String,
+        qualificationType: String,
+        sessionName: String,
+        requirements: String,
+        coverImageUrl: String,
+        onSuccess: (String) -> Unit = {}
+    ) {
+        val profile = _userProfile.value
+        val uid = profile?.userId?.ifBlank { null } ?: repository.currentUserId()
+        if (uid.isBlank()) {
+            _actionFeedback.value = "Please sign in to create a course."
+            return
+        }
+        val creatorName = profile?.name?.ifBlank { null }
+            ?: profile?.displayName?.ifBlank { null }
+            ?: "Instructor"
+        val isOrgCreator = profile?.userRole == UserRole.ORGANISATION
+
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            val res = repository.createCourse(
+                targetOrgUid = targetOrgUid.ifBlank { uid },
+                creatorId = uid,
+                creatorName = creatorName,
+                isOrgCreator = isOrgCreator,
+                title = title,
+                subtitle = subtitle,
+                description = description,
+                category = category,
+                pacing = pacing,
+                price = price,
+                currency = currency,
+                fundingModel = fundingModel,
+                durationWeeks = durationWeeks,
+                totalHours = totalHours,
+                language = language,
+                qualificationTitle = qualificationTitle,
+                qualificationType = qualificationType,
+                sessionName = sessionName,
+                requirements = requirements,
+                coverImageUrl = coverImageUrl
+            )
+            _isSubmitting.value = false
+            res.onSuccess { courseId ->
+                _actionFeedback.value = if (isOrgCreator) {
+                    "Course published successfully!"
+                } else {
+                    "Course submitted for organization approval."
+                }
+                onSuccess(courseId)
+            }.onFailure { err ->
+                _actionFeedback.value = err.message ?: "Could not create course."
+            }
+        }
+    }
+
     fun currentUserId(): String = repository.currentUserId()
 
     override fun onCleared() {

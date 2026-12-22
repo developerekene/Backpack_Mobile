@@ -38,15 +38,22 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.statusBarsPadding
+import com.example.core.deeplink.DeepLinkParser
+import com.example.core.deeplink.DeepLinkTarget
 import com.example.core.network.NetworkMonitor
 import com.example.core.preferences.AppPreferencesStore
 import com.example.core.preferences.AppUserPreferences
 import com.example.core.preferences.LocalAppPreferences
 import com.example.core.preferences.ThemeMode
 import com.example.core.ui.BiometricLockOverlay
+import com.example.core.update.PlayUpdateManager
+import com.example.core.update.PlayUpdateNotificationBanner
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.AuthState
 import com.example.ui.auth.AuthViewModel
+import com.example.ui.auth.SuspendedAccountScreen
 import com.example.ui.capture.CaptureViewModel
 import com.example.ui.courses.CoursesViewModel
 import com.example.ui.events.EventsViewModel
@@ -55,6 +62,7 @@ import com.example.ui.journal.JournalViewModel
 import com.example.ui.live.LiveCallViewModel
 import com.example.ui.main.MainScreen
 import com.example.ui.onboarding.OnboardingScreen
+import com.example.ui.polls.PollsViewModel
 import com.example.ui.profile.ProfileAlertsViewModel
 import com.example.ui.progress.ProgressViewModel
 import com.example.ui.splash.SplashScreen
@@ -65,6 +73,7 @@ import com.example.util.NotificationHelper
 
 class MainActivity : ComponentActivity() {
     private val pendingDestination = mutableStateOf<String?>(null)
+    private val pendingDeepLink = mutableStateOf<DeepLinkTarget?>(null)
     private val isInPipModeState = mutableStateOf(false)
     private val isAppLockedState = mutableStateOf(false)
     private var isLiveCallActive: Boolean = false
@@ -72,6 +81,11 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var preferencesStore: AppPreferencesStore
     private lateinit var networkMonitor: NetworkMonitor
+    private lateinit var playUpdateManager: PlayUpdateManager
+
+    private val playUpdateLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { /* Play Core handles download progress via InstallStateUpdatedListener */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,7 +93,11 @@ class MainActivity : ComponentActivity() {
         NotificationHelper.createNotificationChannel(applicationContext)
         preferencesStore = AppPreferencesStore.getInstance(applicationContext)
         networkMonitor = NetworkMonitor(applicationContext)
+        playUpdateManager = PlayUpdateManager(applicationContext)
+        playUpdateManager.checkForUpdates()
+
         pendingDestination.value = intent?.getStringExtra(NotificationHelper.EXTRA_OPEN_DESTINATION)
+        pendingDeepLink.value = DeepLinkParser.parse(intent?.data)
 
         if (preferencesStore.preferences.value.biometricLockEnabled) {
             isAppLockedState.value = true
@@ -107,8 +125,10 @@ class MainActivity : ComponentActivity() {
 
             var isSplashVisible by rememberSaveable { mutableStateOf(true) }
             val destination by pendingDestination
+            val deepLinkTarget by pendingDeepLink
+            val playUpdateState by playUpdateManager.state.collectAsStateWithLifecycle()
             var isOnboardingCompleted by rememberSaveable {
-                mutableStateOf(!destination.isNullOrBlank())
+                mutableStateOf(!destination.isNullOrBlank() || deepLinkTarget != null)
             }
             val isInPipMode by isInPipModeState
             val isAppLocked by isAppLockedState
@@ -127,36 +147,52 @@ class MainActivity : ComponentActivity() {
             ) {
                 BackpackTheme(darkTheme = isDarkMode) {
                     Surface(modifier = Modifier.fillMaxSize()) {
-                        when {
-                            isSplashVisible -> {
-                                SplashScreen(
-                                    onSplashFinished = { isSplashVisible = false }
-                                )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            when {
+                                isSplashVisible -> {
+                                    SplashScreen(
+                                        onSplashFinished = { isSplashVisible = false }
+                                    )
+                                }
+                                !isOnboardingCompleted -> {
+                                    OnboardingScreen(
+                                        onFinished = { isOnboardingCompleted = true }
+                                    )
+                                }
+                                else -> {
+                                    BackpackApp(
+                                        application = application,
+                                        isDarkMode = isDarkMode,
+                                        isOnline = isOnline,
+                                        preferences = preferences,
+                                        preferencesStore = preferencesStore,
+                                        isInPipMode = isInPipMode,
+                                        isAppLocked = isAppLocked,
+                                        onUnlockApp = { isAppLockedState.value = false },
+                                        onToggleTheme = { preferencesStore.toggleDarkTheme(isDarkMode) },
+                                        onActiveLiveCallChanged = { active -> isLiveCallActive = active },
+                                        onEnterPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            { enterCallPipMode() }
+                                        } else {
+                                            null
+                                        },
+                                        initialDestination = destination,
+                                        onDestinationHandled = { pendingDestination.value = null },
+                                        pendingDeepLink = deepLinkTarget,
+                                        onDeepLinkHandled = { pendingDeepLink.value = null }
+                                    )
+                                }
                             }
-                            !isOnboardingCompleted -> {
-                                OnboardingScreen(
-                                    onFinished = { isOnboardingCompleted = true }
-                                )
-                            }
-                            else -> {
-                                BackpackApp(
-                                    application = application,
-                                    isDarkMode = isDarkMode,
-                                    isOnline = isOnline,
-                                    preferences = preferences,
-                                    preferencesStore = preferencesStore,
-                                    isInPipMode = isInPipMode,
-                                    isAppLocked = isAppLocked,
-                                    onUnlockApp = { isAppLockedState.value = false },
-                                    onToggleTheme = { preferencesStore.toggleDarkTheme(isDarkMode) },
-                                    onActiveLiveCallChanged = { active -> isLiveCallActive = active },
-                                    onEnterPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                        { enterCallPipMode() }
-                                    } else {
-                                        null
-                                    },
-                                    initialDestination = destination,
-                                    onDestinationHandled = { pendingDestination.value = null }
+
+                            if (!isSplashVisible && !isInPipMode) {
+                                PlayUpdateNotificationBanner(
+                                    state = playUpdateState,
+                                    onStartUpdate = { playUpdateManager.startUpdate(playUpdateLauncher) },
+                                    onCompleteUpdate = { playUpdateManager.completeUpdate() },
+                                    onDismiss = { playUpdateManager.dismissBanner() },
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .statusBarsPadding()
                                 )
                             }
                         }
@@ -169,6 +205,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         networkMonitor.start()
+        playUpdateManager.checkForUpdates()
         if (hasCompletedInitialResume &&
             preferencesStore.preferences.value.biometricLockEnabled &&
             !isLiveCallActive
@@ -181,6 +218,13 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         networkMonitor.stop()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::playUpdateManager.isInitialized) {
+            playUpdateManager.unregister()
+        }
     }
 
     override fun onUserLeaveHint() {
@@ -216,6 +260,9 @@ class MainActivity : ComponentActivity() {
         if (!dest.isNullOrBlank()) {
             pendingDestination.value = dest
         }
+        DeepLinkParser.parse(intent.data)?.let { target ->
+            pendingDeepLink.value = target
+        }
     }
 }
 
@@ -233,7 +280,9 @@ fun BackpackApp(
     onActiveLiveCallChanged: (Boolean) -> Unit,
     onEnterPip: (() -> Unit)?,
     initialDestination: String? = null,
-    onDestinationHandled: () -> Unit = {}
+    onDestinationHandled: () -> Unit = {},
+    pendingDeepLink: DeepLinkTarget? = null,
+    onDeepLinkHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val factory = remember(application) {
@@ -289,6 +338,7 @@ fun BackpackApp(
                     val submissionsViewModel: SubmissionsViewModel = viewModel(factory = factory)
                     val eventsViewModel: EventsViewModel = viewModel(factory = factory)
                     val journalViewModel: JournalViewModel = viewModel(factory = factory)
+                    val pollsViewModel: PollsViewModel = viewModel(factory = factory)
                     val liveCallViewModel: LiveCallViewModel = viewModel(factory = factory)
 
                     val liveProfile by homeViewModel.userProfile.collectAsStateWithLifecycle()
@@ -296,6 +346,20 @@ fun BackpackApp(
                         liveProfile!!
                     } else {
                         state.user
+                    }
+
+                    if (effectiveProfile.isSuspended) {
+                        SuspendedAccountScreen(
+                            userProfile = effectiveProfile,
+                            onSignOut = {
+                                onActiveLiveCallChanged(false)
+                                liveCallViewModel.resetState()
+                                NotificationHelper.clearAllNotifications(context)
+                                sessionStoreOwner.viewModelStore.clear()
+                                authViewModel.signOut()
+                            }
+                        )
+                        return@CompositionLocalProvider
                     }
 
                     MainScreen(
@@ -307,6 +371,7 @@ fun BackpackApp(
                         submissionsViewModel = submissionsViewModel,
                         eventsViewModel = eventsViewModel,
                         journalViewModel = journalViewModel,
+                        pollsViewModel = pollsViewModel,
                         liveCallViewModel = liveCallViewModel,
                         userProfile = effectiveProfile,
                         isDarkMode = isDarkMode,
@@ -319,6 +384,8 @@ fun BackpackApp(
                         onEnterPip = onEnterPip,
                         initialDestination = initialDestination,
                         onDestinationHandled = onDestinationHandled,
+                        pendingDeepLink = pendingDeepLink,
+                        onDeepLinkHandled = onDeepLinkHandled,
                         onSignOut = {
                             onActiveLiveCallChanged(false)
                             liveCallViewModel.resetState()

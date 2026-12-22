@@ -51,11 +51,22 @@ fun StudentDashboardView(
     assessments: List<Assessment>,
     submissions: List<Submission>,
     events: List<ScheduleEvent>,
+    liveEventsNow: List<AppEvent> = emptyList(),
+    latestPolls: List<PlatformPoll> = emptyList(),
+    pollVotes: Map<String, PollVoteRecord> = emptyMap(),
+    isPollSubmitting: Boolean = false,
+    latestJournalPosts: List<JournalPost> = emptyList(),
     onCheckIn: (ScheduleEvent) -> Unit,
     onOpenCourse: (CourseItem) -> Unit,
     onOpenCourseTab: (CourseItem, String) -> Unit = { course, _ -> onOpenCourse(course) },
     onNavigateToCourses: () -> Unit,
-    onOpenAttendanceHub: () -> Unit = {}
+    onOpenAttendanceHub: () -> Unit = {},
+    onOpenEvent: (AppEvent) -> Unit = {},
+    onOpenAllEvents: () -> Unit = {},
+    onCastPollVote: (PlatformPoll, List<String>, Int?) -> Unit = { _, _, _ -> },
+    onSharePoll: (PlatformPoll) -> Unit = {},
+    onOpenJournalPost: (JournalPost) -> Unit = {},
+    onOpenAllJournal: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val orgsById = remember(organizations) { organizations.associateBy { it.id } }
@@ -262,6 +273,21 @@ fun StudentDashboardView(
                 )
             }
         }
+
+        // Events Happening Now, Top 3 Latest Polls, and Top 3 Latest Published Journal Posts
+        dashboardHighlightsSections(
+            liveEventsNow = liveEventsNow,
+            latestPolls = latestPolls,
+            pollVotes = pollVotes,
+            isPollSubmitting = isPollSubmitting,
+            latestJournalPosts = latestJournalPosts,
+            onOpenEvent = onOpenEvent,
+            onOpenAllEvents = onOpenAllEvents,
+            onCastPollVote = onCastPollVote,
+            onSharePoll = onSharePoll,
+            onOpenJournalPost = onOpenJournalPost,
+            onOpenAllJournal = onOpenAllJournal
+        )
 
         // Pending Course Invitations (matches top of Web Student Dashboard)
         if (pendingInvites.isNotEmpty()) {

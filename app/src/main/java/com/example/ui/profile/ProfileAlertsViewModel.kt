@@ -3,7 +3,10 @@ package com.example.ui.profile
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.CourseItem
+import com.example.data.model.EnrollmentRequest
 import com.example.data.model.NotificationItem
+import com.example.data.model.OrgMember
 import com.example.data.model.Organization
 import com.example.data.repository.BackpackRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,10 +24,25 @@ class ProfileAlertsViewModel(application: Application) : AndroidViewModel(applic
     private val _organizations = MutableStateFlow<List<Organization>>(emptyList())
     val organizations: StateFlow<List<Organization>> = _organizations
 
+    private val _courses = MutableStateFlow<List<CourseItem>>(emptyList())
+    val courses: StateFlow<List<CourseItem>> = _courses
+
+    private val _orgMembers = MutableStateFlow<List<OrgMember>>(emptyList())
+    val orgMembers: StateFlow<List<OrgMember>> = _orgMembers
+
+    private val _enrollmentRequests = MutableStateFlow<List<EnrollmentRequest>>(emptyList())
+    val enrollmentRequests: StateFlow<List<EnrollmentRequest>> = _enrollmentRequests
+
     private val _selectedFilter = MutableStateFlow("All")
     val selectedFilter: StateFlow<String> = _selectedFilter
 
     val unreadCount = MutableStateFlow(0)
+
+    private val _isSavingProfile = MutableStateFlow(false)
+    val isSavingProfile: StateFlow<Boolean> = _isSavingProfile
+
+    private val _profileSaveMessage = MutableStateFlow<String?>(null)
+    val profileSaveMessage: StateFlow<String?> = _profileSaveMessage
 
     init {
         loadNotifications()
@@ -64,12 +82,57 @@ class ProfileAlertsViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             repository.observeBackpackSnapshot().collectLatest { snap ->
                 _organizations.value = snap.organizations
+                _courses.value = snap.courses
+                _orgMembers.value = snap.orgMembers
+                _enrollmentRequests.value = snap.enrollmentRequests
             }
         }
     }
 
     fun setFilter(filter: String) {
         _selectedFilter.value = filter
+    }
+
+    fun clearProfileSaveMessage() {
+        _profileSaveMessage.value = null
+    }
+
+    fun saveUserProfile(
+        draft: ProfileEditDraft,
+        isOrganization: Boolean,
+        isStudent: Boolean,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_isSavingProfile.value) return
+        viewModelScope.launch {
+            _isSavingProfile.value = true
+            val res = repository.updateUserProfile(
+                fullName = draft.fullName,
+                headline = draft.headline,
+                bio = draft.bio,
+                phone = draft.phone,
+                location = draft.location,
+                country = draft.country,
+                address = draft.address,
+                website = draft.website,
+                cvUrl = draft.cvUrl,
+                description = draft.description,
+                motto = draft.motto,
+                baseCurrency = draft.baseCurrency,
+                registrationId = draft.registrationId,
+                accreditingBody = draft.accreditingBody,
+                isOrganization = isOrganization,
+                isStudent = isStudent,
+                parentGuardian = draft.parentGuardian
+            )
+            _isSavingProfile.value = false
+            res.onSuccess { msg ->
+                _profileSaveMessage.value = msg
+                onSuccess()
+            }.onFailure { err ->
+                _profileSaveMessage.value = err.message ?: "Failed to update profile."
+            }
+        }
     }
 
     fun markAsRead(notification: NotificationItem) {

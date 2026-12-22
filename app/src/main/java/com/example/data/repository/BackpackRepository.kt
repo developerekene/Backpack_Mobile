@@ -1482,4 +1482,166 @@ class BackpackRepository(context: Context) {
             }
         }
     }
+
+    /**
+     * Updates user/organization profile fields in `backpack/{uid}` -> `user.personalInformation`
+     * using the exact Backpack Web schema (`AuthContext.tsx` -> `updateCurrentUser`).
+     */
+    suspend fun updateUserProfile(
+        fullName: String,
+        headline: String,
+        bio: String,
+        phone: String,
+        location: String,
+        country: String,
+        address: String,
+        website: String,
+        cvUrl: String,
+        description: String,
+        motto: String,
+        baseCurrency: String,
+        registrationId: String,
+        accreditingBody: String,
+        isOrganization: Boolean,
+        isStudent: Boolean,
+        parentGuardian: ParentGuardianInfo?
+    ): Result<String> {
+        val uid = currentUserId()
+        if (uid.isBlank()) return Result.failure(IllegalStateException("Not signed in."))
+        val cleanName = fullName.trim()
+        if (cleanName.isBlank()) return Result.failure(IllegalArgumentException("Name cannot be empty."))
+
+        val updates = linkedMapOf<String, Any?>(
+            "personalInformation.fullname" to cleanName,
+            "personalInformation.headline" to headline.trim(),
+            "personalInformation.bio" to bio.trim(),
+            "personalInformation.phone" to phone.trim(),
+            "personalInformation.location" to location.trim(),
+            "personalInformation.country" to country.trim(),
+            "personalInformation.address" to address.trim(),
+            "personalInformation.website" to website.trim()
+        )
+        if (!isOrganization) {
+            updates["personalInformation.cvUrl"] = cvUrl.trim()
+        }
+        if (isOrganization) {
+            updates["personalInformation.description"] = description.trim()
+            updates["personalInformation.motto"] = motto.trim()
+            updates["personalInformation.baseCurrency"] = baseCurrency.trim().ifBlank { "USD" }
+            updates["personalInformation.registrationId"] = registrationId.trim()
+            updates["personalInformation.accreditingBody"] = accreditingBody.trim()
+        }
+        if (isStudent && parentGuardian != null) {
+            updates["personalInformation.parentGuardian"] = mapOf(
+                "name" to parentGuardian.name,
+                "relationship" to parentGuardian.relationship,
+                "email" to parentGuardian.email,
+                "phone" to parentGuardian.phone,
+                "receiveAttendanceAlerts" to parentGuardian.receiveAttendanceAlerts,
+                "receiveGradebookAlerts" to parentGuardian.receiveGradebookAlerts,
+                "receivePerformanceSummaries" to parentGuardian.receivePerformanceSummaries,
+                "confirmedByStudent" to parentGuardian.confirmedByStudent,
+                "updatedAt" to (parentGuardian.updatedAt ?: isoNowUtc())
+            )
+        }
+
+        val ok = performStickyUpdate(uid, updates)
+        return if (ok) {
+            runCatching {
+                val user = auth.currentUser
+                if (user != null && user.displayName != cleanName) {
+                    val req = com.google.firebase.auth.userProfileChangeRequest {
+                        displayName = cleanName
+                    }
+                    user.updateProfile(req).await()
+                }
+            }
+            Result.success("Profile updated and synced.")
+        } else {
+            Result.failure(IllegalStateException("Could not save profile changes. Please try again."))
+        }
+    }
+
+    /**
+     * Creates a new course in `backpack/{targetUid}` -> `user.course.courses`
+     * matching Backpack Web's exact `AppContext.tsx` (`addCourse`) and `CourseUpload.tsx` schema.
+     */
+    suspend fun createCourse(
+        targetOrgUid: String,
+        creatorId: String,
+        creatorName: String,
+        isOrgCreator: Boolean,
+        title: String,
+        subtitle: String,
+        description: String,
+        category: String,
+        pacing: String,
+        price: Double,
+        currency: String,
+        fundingModel: String,
+        durationWeeks: Int?,
+        totalHours: Int?,
+        language: String,
+        qualificationTitle: String,
+        qualificationType: String,
+        sessionName: String,
+        requirements: String,
+        coverImageUrl: String
+    ): Result<String> {
+        val docId = targetOrgUid.trim().ifBlank { currentUserId() }
+        if (docId.isBlank()) return Result.failure(IllegalStateException("Not signed in."))
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) return Result.failure(IllegalArgumentException("Course title is required."))
+        val cleanDesc = description.trim()
+        if (cleanDesc.isBlank()) return Result.failure(IllegalArgumentException("Course description is required."))
+
+        val nowIso = isoNowUtc()
+        val courseId = "course_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(6)}"
+        val sessionId = if (sessionName.isNotBlank()) "sess_${System.currentTimeMillis()}" else null
+
+        val courseMap = linkedMapOf<String, Any?>(
+            "id" to courseId,
+            "orgId" to docId,
+            "createdBy" to creatorId.ifBlank { docId },
+            "title" to cleanTitle,
+            "subtitle" to subtitle.trim().ifBlank { null },
+            "description" to cleanDesc,
+            "category" to category.trim().ifBlank { "General" },
+            "pacing" to pacing.trim().ifBlank { "self-paced" },
+            "price" to if (fundingModel == "donations_sponsorships") 0.0 else price.coerceAtLeast(0.0),
+            "currency" to currency.trim().ifBlank { "USD" },
+            "fundingModel" to fundingModel.trim().ifBlank { "tuition" },
+            "durationWeeks" to durationWeeks,
+            "totalHours" to totalHours,
+            "language" to language.trim().ifBlank { "English" },
+            "qualificationTitle" to qualificationTitle.trim().ifBlank { null },
+            "qualificationType" to qualificationType.trim().ifBlank { null },
+            "requirements" to requirements.trim().ifBlank { null },
+            "coverImageUrl" to coverImageUrl.trim().ifBlank { null },
+            "admissionStatus" to "open",
+            "activeSessionId" to sessionId,
+            "activeSessionName" to sessionName.trim().ifBlank { null },
+            "instructorId" to if (!isOrgCreator) creatorId else null,
+            "instructorName" to if (!isOrgCreator) creatorName else null,
+            "instructors" to if (!isOrgCreator && creatorId.isNotBlank()) listOf(creatorId) else emptyList<String>(),
+            "modules" to emptyList<Map<String, Any?>>(),
+            "enrolledCount" to 0,
+            "approvalStatus" to if (isOrgCreator) "approved" else "pending",
+            "submittedAt" to nowIso,
+            "createdAt" to nowIso
+        ).filterValues { it != null }
+
+        val saved = upsertInDocArray(docId, "course.courses", courseMap)
+        return if (saved) {
+            Result.success(courseId)
+        } else {
+            Result.failure(IllegalStateException("Could not publish course to Backpack. Please try again."))
+        }
+    }
+
+    private fun isoNowUtc(): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
+        sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return sdf.format(java.util.Date())
+    }
 }

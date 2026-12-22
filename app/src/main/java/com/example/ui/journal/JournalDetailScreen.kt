@@ -57,6 +57,7 @@ fun JournalDetailScreen(
 
     var commentDraft by remember { mutableStateOf("") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
 
     BackHandler { onNavigateBack() }
 
@@ -87,6 +88,10 @@ fun JournalDetailScreen(
                         }
                         IconButton(onClick = { showDeleteConfirm = true }, modifier = Modifier.testTag("journal_detail_delete_btn")) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete", tint = BackpackStatusRed)
+                        }
+                    } else {
+                        IconButton(onClick = { showReportDialog = true }, modifier = Modifier.testTag("journal_detail_report_btn")) {
+                            Icon(Icons.Default.Flag, contentDescription = "Report Entry")
                         }
                     }
                 }
@@ -468,6 +473,18 @@ fun JournalDetailScreen(
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (showReportDialog) {
+        com.example.ui.profile.ReportAbuseDialog(
+            reporter = userProfile,
+            targetType = "journal",
+            targetId = post.id,
+            targetTitle = post.title?.ifBlank { null } ?: "Journal Entry",
+            targetOwnerId = post.orgId ?: post.authorId,
+            targetOwnerName = post.orgName ?: post.authorName,
+            onDismiss = { showReportDialog = false }
         )
     }
 }

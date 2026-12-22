@@ -91,6 +91,19 @@ data class SpecialNeedsAccommodations(
 )
 
 @IgnoreExtraProperties
+data class ParentGuardianInfo(
+    val name: String = "",
+    val relationship: String = "Parent",
+    val email: String = "",
+    val phone: String = "",
+    val receiveAttendanceAlerts: Boolean = true,
+    val receiveGradebookAlerts: Boolean = true,
+    val receivePerformanceSummaries: Boolean = true,
+    val confirmedByStudent: Boolean = false,
+    val updatedAt: String? = null
+)
+
+@IgnoreExtraProperties
 data class UserProfile(
     @DocumentId val userId: String = "",
     val name: String = "",
@@ -104,8 +117,10 @@ data class UserProfile(
     val ownerId: String? = null,
     val logoUrl: String? = null,
     val institutionName: String? = null,
+    val institutionPhase: String? = null,
     val description: String? = null,
     val location: String? = null,
+    val country: String? = null,
     val baseCurrency: String? = null,
     val orgType: String? = null,
     val address: String? = null,
@@ -119,12 +134,17 @@ data class UserProfile(
     val website: String? = null,
     val plan: String? = null,
     val paystackSubaccount: PaystackSubaccount? = null,
+    val parentGuardian: ParentGuardianInfo? = null,
     val totalEnrolledStudents: Int = 0,
     val kycVerified: Boolean = false,
     val kycDocumentUrl: String? = null,
     val userDocuments: List<UserDocument> = emptyList(),
     val accommodations: SpecialNeedsAccommodations? = null,
     val isSuspended: Boolean = false,
+    val suspendedAt: String? = null,
+    val suspendedReason: String? = null,
+    val lastRoleSwitchAt: String? = null,
+    val memberCode: String? = null,
     val createdAtIso: String? = null,
     val tuitionSettlementStatus: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null

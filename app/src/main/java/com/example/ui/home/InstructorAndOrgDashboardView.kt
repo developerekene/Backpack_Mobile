@@ -41,13 +41,24 @@ fun OrganisationDashboardView(
     submissions: List<Submission>,
     attendanceRecords: List<AttendanceRecord>,
     events: List<ScheduleEvent>,
+    liveEventsNow: List<AppEvent> = emptyList(),
+    latestPolls: List<PlatformPoll> = emptyList(),
+    pollVotes: Map<String, PollVoteRecord> = emptyMap(),
+    isPollSubmitting: Boolean = false,
+    latestJournalPosts: List<JournalPost> = emptyList(),
     isSubmitting: Boolean,
     onApproveEnrollment: (EnrollmentRequest, () -> Unit) -> Unit,
     onRejectEnrollment: (EnrollmentRequest, String?, () -> Unit) -> Unit,
     onCheckIn: (ScheduleEvent) -> Unit,
     onOpenCourse: (CourseItem) -> Unit,
     onOpenCourseTab: (CourseItem, String) -> Unit,
-    onOpenAttendanceHub: () -> Unit = {}
+    onOpenAttendanceHub: () -> Unit = {},
+    onOpenEvent: (AppEvent) -> Unit = {},
+    onOpenAllEvents: () -> Unit = {},
+    onCastPollVote: (PlatformPoll, List<String>, Int?) -> Unit = { _, _, _ -> },
+    onSharePoll: (PlatformPoll) -> Unit = {},
+    onOpenJournalPost: (JournalPost) -> Unit = {},
+    onOpenAllJournal: () -> Unit = {}
 ) {
     val uid = userProfile?.userId.orEmpty()
     val myOrg = organizations.firstOrNull {
@@ -272,6 +283,21 @@ fun OrganisationDashboardView(
             }
         }
 
+        // Events Happening Now, Top 3 Latest Polls, and Top 3 Latest Published Journal Posts
+        dashboardHighlightsSections(
+            liveEventsNow = liveEventsNow,
+            latestPolls = latestPolls,
+            pollVotes = pollVotes,
+            isPollSubmitting = isPollSubmitting,
+            latestJournalPosts = latestJournalPosts,
+            onOpenEvent = onOpenEvent,
+            onOpenAllEvents = onOpenAllEvents,
+            onCastPollVote = onCastPollVote,
+            onSharePoll = onSharePoll,
+            onOpenJournalPost = onOpenJournalPost,
+            onOpenAllJournal = onOpenAllJournal
+        )
+
         // Attendance & Engagement Command Center
         item {
             AttendanceSummaryCard(
@@ -388,13 +414,24 @@ fun InstructorDashboardView(
     submissions: List<Submission>,
     attendanceRecords: List<AttendanceRecord>,
     events: List<ScheduleEvent>,
+    liveEventsNow: List<AppEvent> = emptyList(),
+    latestPolls: List<PlatformPoll> = emptyList(),
+    pollVotes: Map<String, PollVoteRecord> = emptyMap(),
+    isPollSubmitting: Boolean = false,
+    latestJournalPosts: List<JournalPost> = emptyList(),
     isSubmitting: Boolean,
     onApproveEnrollment: (EnrollmentRequest, () -> Unit) -> Unit,
     onRejectEnrollment: (EnrollmentRequest, String?, () -> Unit) -> Unit,
     onCheckIn: (ScheduleEvent) -> Unit,
     onOpenCourse: (CourseItem) -> Unit,
     onOpenCourseTab: (CourseItem, String) -> Unit,
-    onOpenAttendanceHub: () -> Unit = {}
+    onOpenAttendanceHub: () -> Unit = {},
+    onOpenEvent: (AppEvent) -> Unit = {},
+    onOpenAllEvents: () -> Unit = {},
+    onCastPollVote: (PlatformPoll, List<String>, Int?) -> Unit = { _, _, _ -> },
+    onSharePoll: (PlatformPoll) -> Unit = {},
+    onOpenJournalPost: (JournalPost) -> Unit = {},
+    onOpenAllJournal: () -> Unit = {}
 ) {
     var showOrgsDialog by remember { mutableStateOf(false) }
 
@@ -608,6 +645,21 @@ fun InstructorDashboardView(
                 }
             }
         }
+
+        // Events Happening Now, Top 3 Latest Polls, and Top 3 Latest Published Journal Posts
+        dashboardHighlightsSections(
+            liveEventsNow = liveEventsNow,
+            latestPolls = latestPolls,
+            pollVotes = pollVotes,
+            isPollSubmitting = isPollSubmitting,
+            latestJournalPosts = latestJournalPosts,
+            onOpenEvent = onOpenEvent,
+            onOpenAllEvents = onOpenAllEvents,
+            onCastPollVote = onCastPollVote,
+            onSharePoll = onSharePoll,
+            onOpenJournalPost = onOpenJournalPost,
+            onOpenAllJournal = onOpenAllJournal
+        )
 
         item {
             AttendanceSummaryCard(

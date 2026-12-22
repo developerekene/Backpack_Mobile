@@ -171,6 +171,25 @@ object BackpackSnapshotParser {
             else -> null
         }
 
+        val pgRaw = (pInfo?.get("parentGuardian") ?: userMap["parentGuardian"]) as? Map<*, *>
+        val parentGuardian = pgRaw?.let { pg ->
+            val pgName = pg.str("name")
+            val pgEmail = pg.str("email")
+            val pgPhone = pg.str("phone")
+            if (pgName.isBlank() && pgEmail.isBlank() && pgPhone.isBlank()) null
+            else ParentGuardianInfo(
+                name = pgName,
+                relationship = pg.strOrNull("relationship") ?: "Parent",
+                email = pgEmail,
+                phone = pgPhone,
+                receiveAttendanceAlerts = pg.bool("receiveAttendanceAlerts", true),
+                receiveGradebookAlerts = pg.bool("receiveGradebookAlerts", true),
+                receivePerformanceSummaries = pg.bool("receivePerformanceSummaries", true),
+                confirmedByStudent = pg.bool("confirmedByStudent", false),
+                updatedAt = pg.strOrNull("updatedAt")
+            )
+        }
+
         return UserProfile(
             userId = uid,
             name = activeName,
@@ -184,8 +203,10 @@ object BackpackSnapshotParser {
             ownerId = ownerId,
             logoUrl = logoUrl,
             institutionName = pInfo?.strOrNull("institutionName") ?: if (formattedRole == "organization") activeName else null,
+            institutionPhase = pInfo?.strOrNull("institutionPhase") ?: userMap.strOrNull("institutionPhase"),
             description = pInfo?.strOrNull("description") ?: userMap.strOrNull("description"),
             location = pInfo?.strOrNull("location") ?: userMap.strOrNull("location"),
+            country = pInfo?.strOrNull("country") ?: userMap.strOrNull("country"),
             baseCurrency = pInfo?.strOrNull("baseCurrency") ?: userMap.strOrNull("baseCurrency"),
             orgType = pInfo?.strOrNull("orgType") ?: userMap.strOrNull("orgType"),
             address = pInfo?.strOrNull("address") ?: userMap.strOrNull("address"),
@@ -204,11 +225,16 @@ object BackpackSnapshotParser {
             website = pInfo?.strOrNull("website") ?: userMap.strOrNull("website"),
             plan = pInfo?.strOrNull("plan") ?: userMap.strOrNull("plan"),
             paystackSubaccount = parsePaystackSubaccount(pInfo?.get("paystackSubaccount") ?: userMap["paystackSubaccount"]),
+            parentGuardian = parentGuardian,
             kycVerified = pInfo?.bool("kycVerified", false) ?: false,
             kycDocumentUrl = pInfo?.strOrNull("kycDocumentUrl"),
             userDocuments = userDocuments,
             accommodations = accommodations,
             isSuspended = pInfo?.bool("isSuspended", false) ?: false,
+            suspendedAt = pInfo?.strOrNull("suspendedAt"),
+            suspendedReason = pInfo?.strOrNull("suspendedReason"),
+            lastRoleSwitchAt = pInfo?.strOrNull("lastRoleSwitchAt"),
+            memberCode = pInfo?.strOrNull("memberCode") ?: userMap.strOrNull("memberCode"),
             createdAtIso = createdAtIso
         )
     }

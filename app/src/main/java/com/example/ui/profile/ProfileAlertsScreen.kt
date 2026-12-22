@@ -48,8 +48,27 @@ fun ProfileAlertsScreen(
     val context = LocalContext.current
     val firebaseUser = remember { runCatching { Firebase.auth.currentUser }.getOrNull() }
     val organizations by viewModel.organizations.collectAsState()
+    val courses by viewModel.courses.collectAsState()
+    val orgMembers by viewModel.orgMembers.collectAsState()
+    val enrollmentRequests by viewModel.enrollmentRequests.collectAsState()
+    val isSavingProfile by viewModel.isSavingProfile.collectAsState()
+    val profileSaveMessage by viewModel.profileSaveMessage.collectAsState()
 
     var previewDoc by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    var showMemberIdDialog by remember { mutableStateOf(false) }
+    var showRoleSwitchDialog by remember { mutableStateOf(false) }
+    var showEditProfileSheet by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(profileSaveMessage) {
+        val msg = profileSaveMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearProfileSaveMessage()
+    }
+
+    val uid = userProfile?.userId.orEmpty()
+    val isOrg = userProfile?.userRole == com.example.data.model.UserRole.ORGANISATION
+    val isStudent = userProfile?.userRole == com.example.data.model.UserRole.STUDENT
 
     val displayName = userProfile?.name?.ifBlank { null }
         ?: userProfile?.displayName?.ifBlank { null }
@@ -61,12 +80,45 @@ fun ProfileAlertsScreen(
         ?: "Authenticated User"
 
     val roleLabel = userProfile?.userRole?.label ?: "Student"
-    val orgName = organizations.firstOrNull {
-        it.id == userProfile?.orgId || it.ownerId == userProfile?.orgId
-    }?.name
+    val myOrgRecord = remember(organizations, userProfile, uid) {
+        organizations.firstOrNull {
+            it.id == userProfile?.orgId || it.ownerId == userProfile?.orgId || it.id == uid || it.ownerId == uid
+        }
+    }
+    val orgName = myOrgRecord?.name
     val associatedOrgText = orgName?.ifBlank { null }
         ?: userProfile?.institutionName?.ifBlank { null }
         ?: if (!userProfile?.orgId.isNullOrBlank()) "Affiliated Organization" else "Independent Learner"
+
+    val myCoursesCount = remember(courses, enrollmentRequests, orgMembers, uid, userProfile) {
+        when (userProfile?.userRole) {
+            com.example.data.model.UserRole.ORGANISATION ->
+                courses.count { it.orgId == uid || it.ownerDocId == uid || it.orgId == userProfile.orgId }
+            com.example.data.model.UserRole.INSTRUCTOR ->
+                courses.count { it.instructorId == uid || uid in it.instructors || it.createdBy == uid }
+            else -> {
+                val approvedIds = enrollmentRequests
+                    .filter { it.userId == uid && it.status == "approved" }
+                    .map { it.courseId }
+                    .toSet()
+                val memberCourseIds = orgMembers
+                    .filter { it.userId == uid || it.email.equals(email, ignoreCase = true) }
+                    .flatMap { it.courseIds }
+                    .toSet()
+                (approvedIds + memberCourseIds).size
+            }
+        }
+    }
+
+    val linkedOrgsCount = remember(organizations, orgMembers, userProfile, uid, email) {
+        val memberOrgIds = orgMembers
+            .filter { it.userId == uid || it.email.equals(email, ignoreCase = true) }
+            .map { it.orgId }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val direct = setOfNotNull(myOrgRecord?.id, userProfile?.orgId?.ifBlank { null })
+        (memberOrgIds + direct).size
+    }
 
     val openUrl: (String) -> Unit = { url ->
         runCatching {
@@ -79,6 +131,8 @@ fun ProfileAlertsScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = if (onNavigateBack == null) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
         topBar = {
             if (onNavigateBack != null) {
                 TopAppBar(
@@ -100,6 +154,25 @@ fun ProfileAlertsScreen(
                             )
                         }
                     },
+                    actions = {
+                        if (userProfile != null) {
+                            TextButton(
+                                onClick = { showEditProfileSheet = true },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("profile_topbar_edit_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    tint = BackpackBluePrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Edit", fontWeight = FontWeight.Bold, color = BackpackBluePrimary)
+                            }
+                        }
+                    },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surface
                     )
@@ -115,192 +188,216 @@ fun ProfileAlertsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-        // User Banner
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("user_profile_card"),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = BackpackBluePrimary),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.2f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val avatarUrl = userProfile?.logoUrl?.ifBlank { null }
-                            if (avatarUrl != null) {
-                                BackpackImagePreview(
-                                    imageUrl = avatarUrl,
-                                    contentDescription = displayName,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Default.Person,
-                                    contentDescription = displayName,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(36.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.width(16.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = displayName,
-                                color = Color.White,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = email,
-                                color = Color.White.copy(alpha = 0.88f),
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            userProfile?.headline?.ifBlank { null }?.let { headline ->
-                                Text(
-                                    text = headline,
-                                    color = Color.White.copy(alpha = 0.82f),
-                                    fontSize = 12.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.padding(top = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // User Banner
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("user_profile_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = BackpackBluePrimary),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+                ) {
+                    Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(66.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.2f)),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Surface(
-                                    color = Color.White.copy(alpha = 0.25f),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text(
-                                        text = roleLabel,
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                val avatarUrl = userProfile?.logoUrl?.ifBlank { null } ?: myOrgRecord?.logoUrl?.ifBlank { null }
+                                if (avatarUrl != null) {
+                                    BackpackImagePreview(
+                                        imageUrl = avatarUrl,
+                                        contentDescription = displayName,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.Person,
+                                        contentDescription = displayName,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(36.dp)
                                     )
                                 }
-                                if (userProfile?.kycVerified == true) {
+                            }
+
+                            Spacer(modifier = Modifier.width(16.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = displayName,
+                                    color = Color.White,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = email,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                userProfile?.headline?.ifBlank { null }?.let { headline ->
+                                    Text(
+                                        text = headline,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.padding(top = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     Surface(
-                                        color = BackpackStatusGreen.copy(alpha = 0.9f),
+                                        color = Color.White.copy(alpha = 0.25f),
                                         shape = RoundedCornerShape(10.dp)
                                     ) {
                                         Text(
-                                            text = "KYC VERIFIED",
+                                            text = roleLabel,
                                             color = Color.White,
-                                            fontSize = 10.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                                         )
                                     }
+                                    if (userProfile?.kycVerified == true || myOrgRecord?.kycVerified == true) {
+                                        Surface(
+                                            color = BackpackStatusGreen.copy(alpha = 0.9f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text(
+                                                text = "KYC VERIFIED",
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    if (userProfile?.isAccredited == true || myOrgRecord?.isAccredited == true) {
+                                        Surface(
+                                            color = Color.White.copy(alpha = 0.22f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text(
+                                                text = "ACCREDITED",
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
                                 }
+                            }
+                        }
+
+                        if (userProfile != null) {
+                            Button(
+                                onClick = { showEditProfileSheet = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White,
+                                    contentColor = BackpackBluePrimary
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("profile_edit_button")
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Edit Profile Details", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Headline & Bio (only when populated in Firestore)
-        if (!userProfile?.bio.isNullOrBlank() || !userProfile?.headline.isNullOrBlank()) {
+            // Account Summary Stats Strip (pulled live from backend)
             item {
-                Text(
-                    text = "About",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ProfileStatCard(
+                        value = "$myCoursesCount",
+                        label = if (isOrg) "Courses" else if (isStudent) "Enrolled" else "Teaching",
+                        icon = Icons.Default.School,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ProfileStatCard(
+                        value = "$linkedOrgsCount",
+                        label = if (linkedOrgsCount == 1) "Org" else "Orgs",
+                        icon = Icons.Default.Business,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ProfileStatCard(
+                        value = "${userProfile?.userDocuments?.size ?: 0}",
+                        label = "Docs",
+                        icon = Icons.Default.Verified,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // About & Bio Section (always shown so users can view or populate it)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "About & Bio",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    if (userProfile != null) {
+                        TextButton(
+                            onClick = { showEditProfileSheet = true },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Update", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
             item {
+                val aboutHeadline = userProfile?.headline?.ifBlank { null }
+                val aboutBio = userProfile?.bio?.ifBlank { null }
+                    ?: userProfile?.description?.ifBlank { null }
+                    ?: myOrgRecord?.description?.ifBlank { null }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        userProfile?.headline?.ifBlank { null }?.let {
-                            Text(it, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (aboutHeadline != null) {
+                            Text(aboutHeadline, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         }
-                        userProfile?.bio?.ifBlank { null }?.let {
-                            Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (aboutBio != null) {
+                            Text(aboutBio, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            Text(
+                                text = "No bio added yet. Tap \"Edit Profile Details\" to introduce yourself across Backpack.",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
             }
-        }
 
-        // Account Details Card
-        item {
-            Text(
-                text = "Account Details",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-        }
-
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ProfileDetailRow(Icons.Default.Person, "Full Name", displayName)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    ProfileDetailRow(Icons.Default.Email, "Email", email)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    ProfileDetailRow(Icons.Default.Badge, "Role", roleLabel)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    ProfileDetailRow(Icons.Default.Business, "Organization", associatedOrgText)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    ProfileDetailRow(
-                        icon = Icons.Default.VerifiedUser,
-                        label = "KYC Status",
-                        value = if (userProfile?.kycVerified == true) "Verified" else "Unverified",
-                        valueColor = if (userProfile?.kycVerified == true) BackpackStatusGreen else MaterialTheme.colorScheme.onSurface
-                    )
-
-                    userProfile?.createdAtIso?.ifBlank { null }?.let { created ->
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        ProfileDetailRow(Icons.Default.CalendarToday, "Member Since", created.take(10))
-                    }
-                }
-            }
-        }
-
-        // Organization & Institutional Details
-        val hasOrgFields = !userProfile?.orgType.isNullOrBlank() ||
-            !userProfile?.accreditationStatus.isNullOrBlank() ||
-            !userProfile?.accreditingBody.isNullOrBlank() ||
-            !userProfile?.registrationId.isNullOrBlank() ||
-            !userProfile?.location.isNullOrBlank() ||
-            !userProfile?.address.isNullOrBlank() ||
-            !userProfile?.baseCurrency.isNullOrBlank() ||
-            !userProfile?.phone.isNullOrBlank() ||
-            !userProfile?.website.isNullOrBlank() ||
-            !userProfile?.motto.isNullOrBlank() ||
-            !userProfile?.plan.isNullOrBlank()
-
-        if (hasOrgFields) {
+            // Account Details Card
             item {
                 Text(
-                    text = "Institution & Compliance Details",
+                    text = "Account Details",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
             }
@@ -312,228 +409,499 @@ fun ProfileAlertsScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        userProfile?.orgType?.ifBlank { null }?.let {
-                            ProfileDetailRow(Icons.Default.Category, "Organization Type", it.replaceFirstChar { c -> c.uppercase() })
+                        ProfileDetailRow(Icons.Default.Person, "Full Name", displayName)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        ProfileDetailRow(Icons.Default.Email, "Email", email)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        ProfileDetailRow(Icons.Default.Badge, "Role", roleLabel)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        ProfileDetailRow(Icons.Default.Business, "Organization", associatedOrgText)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        ProfileDetailRow(
+                            icon = Icons.Default.VerifiedUser,
+                            label = "KYC Status",
+                            value = if (userProfile?.kycVerified == true || myOrgRecord?.kycVerified == true) "Verified" else "Unverified",
+                            valueColor = if (userProfile?.kycVerified == true || myOrgRecord?.kycVerified == true) BackpackStatusGreen else MaterialTheme.colorScheme.onSurface
+                        )
+
+                        userProfile?.plan?.ifBlank { null }?.let { plan ->
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            ProfileDetailRow(Icons.Default.WorkspacePremium, "Plan", plan.uppercase())
                         }
-                        userProfile?.plan?.ifBlank { null }?.let {
-                            ProfileDetailRow(Icons.Default.WorkspacePremium, "Subscription Plan", it.uppercase())
-                        }
-                        userProfile?.accreditationStatus?.ifBlank { null }?.let {
-                            ProfileDetailRow(
-                                icon = Icons.Default.Verified,
-                                label = "Accreditation",
-                                value = it.replaceFirstChar { c -> c.uppercase() },
-                                valueColor = if (userProfile.isAccredited) BackpackStatusGreen else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        userProfile?.accreditingBody?.ifBlank { null }?.let {
-                            ProfileDetailRow(Icons.Default.AccountBalance, "Accrediting Body", it)
-                        }
-                        userProfile?.registrationId?.ifBlank { null }?.let {
-                            ProfileDetailRow(Icons.Default.Badge, "Registration ID", it)
-                        }
-                        userProfile?.location?.ifBlank { null }?.let {
-                            ProfileDetailRow(Icons.Default.LocationOn, "Location", it)
-                        }
-                        userProfile?.address?.ifBlank { null }?.let {
-                            ProfileDetailRow(Icons.Default.Home, "Address", it)
-                        }
-                        userProfile?.baseCurrency?.ifBlank { null }?.let {
-                            ProfileDetailRow(Icons.Default.Payments, "Base Currency", it.uppercase())
-                        }
-                        userProfile?.phone?.ifBlank { null }?.let {
-                            ProfileDetailRow(Icons.Default.Phone, "Phone", it)
-                        }
-                        userProfile?.website?.ifBlank { null }?.let {
-                            ProfileDetailRow(Icons.Default.Language, "Website", it)
-                        }
-                        userProfile?.motto?.ifBlank { null }?.let {
-                            ProfileDetailRow(Icons.Default.FormatQuote, "Motto", it)
+
+                        userProfile?.createdAtIso?.ifBlank { null }?.let { created ->
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            ProfileDetailRow(Icons.Default.CalendarToday, "Member Since", created.take(10))
                         }
                     }
                 }
             }
-        }
 
-        // CV / Resume
-        userProfile?.cvUrl?.ifBlank { null }?.let { cv ->
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Description, contentDescription = null, tint = BackpackBluePrimary)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text("Curriculum Vitae (CV / Resume)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text("Synced from Backpack Web profile", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        OutlinedButton(onClick = {
-                            if (cv.startsWith("http", ignoreCase = true)) openUrl(cv)
-                            else previewDoc = "Curriculum Vitae" to cv
-                        }) {
-                            Text("View", fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Special Needs & Accommodations
-        userProfile?.accommodations?.let { acc ->
+            // Contact & Location Card (always visible with backend fields)
             item {
                 Text(
-                    text = "Accessibility & Exam Accommodations",
+                    text = "Contact & Location",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
             }
             item {
+                val resolvedPhone = userProfile?.phone?.ifBlank { null } ?: myOrgRecord?.phone?.ifBlank { null }
+                val resolvedLocation = userProfile?.location?.ifBlank { null } ?: myOrgRecord?.location?.ifBlank { null }
+                val resolvedCountry = userProfile?.country?.ifBlank { null }
+                val resolvedAddress = userProfile?.address?.ifBlank { null } ?: myOrgRecord?.address?.ifBlank { null }
+                val resolvedWebsite = userProfile?.website?.ifBlank { null } ?: myOrgRecord?.website?.ifBlank { null }
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ProfileDetailRow(
+                            icon = Icons.Default.Phone,
+                            label = "Phone",
+                            value = resolvedPhone ?: "Not set",
+                            valueColor = if (resolvedPhone != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        val locDisplay = listOfNotNull(resolvedLocation, resolvedCountry).joinToString(", ").ifBlank { null }
+                        ProfileDetailRow(
+                            icon = Icons.Default.LocationOn,
+                            label = "Location",
+                            value = locDisplay ?: "Not set",
+                            valueColor = if (locDisplay != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        ProfileDetailRow(
+                            icon = Icons.Default.Home,
+                            label = "Address",
+                            value = resolvedAddress ?: "Not set",
+                            valueColor = if (resolvedAddress != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        ProfileDetailRow(
+                            icon = Icons.Default.Language,
+                            label = "Website",
+                            value = resolvedWebsite ?: "Not set",
+                            valueColor = if (resolvedWebsite != null) BackpackBluePrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Student Parent / Guardian Contact Card
+            if (isStudent || userProfile?.parentGuardian != null) {
+                item {
+                    Text(
+                        text = "Parent / Guardian Contact",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+                item {
+                    val pg = userProfile?.parentGuardian
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("Accommodations Profile", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Surface(
-                                color = if (acc.enabled) BackpackStatusGreen.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
+                            if (pg == null) {
                                 Text(
-                                    text = if (acc.enabled) "ACTIVE" else "DISABLED",
-                                    color = if (acc.enabled) BackpackStatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    text = "No parent or guardian contact linked yet. Add guardian details via Edit Profile to share attendance and grade updates.",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                ProfileDetailRow(
+                                    Icons.Default.FamilyRestroom,
+                                    pg.relationship.ifBlank { "Guardian" },
+                                    pg.name.ifBlank { "Not set" }
+                                )
+                                if (pg.email.isNotBlank()) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    ProfileDetailRow(Icons.Default.Email, "Guardian Email", pg.email)
+                                }
+                                if (pg.phone.isNotBlank()) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    ProfileDetailRow(Icons.Default.Phone, "Guardian Phone", pg.phone)
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                val alerts = listOfNotNull(
+                                    if (pg.receiveAttendanceAlerts) "Attendance" else null,
+                                    if (pg.receiveGradebookAlerts) "Grades" else null,
+                                    if (pg.receivePerformanceSummaries) "Summaries" else null
+                                ).joinToString(" • ").ifBlank { "Alerts muted" }
+                                ProfileDetailRow(Icons.Default.NotificationsActive, "Guardian Alerts", alerts)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Organization & Institutional Details
+            val orgType = userProfile?.orgType?.ifBlank { null } ?: myOrgRecord?.orgType?.ifBlank { null }
+            val accStatus = userProfile?.accreditationStatus?.ifBlank { null } ?: myOrgRecord?.accreditationStatus?.ifBlank { null }
+            val accBody = userProfile?.accreditingBody?.ifBlank { null } ?: myOrgRecord?.accreditingBody?.ifBlank { null }
+            val regId = userProfile?.registrationId?.ifBlank { null } ?: myOrgRecord?.registrationId?.ifBlank { null }
+            val baseCurr = userProfile?.baseCurrency?.ifBlank { null } ?: myOrgRecord?.baseCurrency?.ifBlank { null }
+            val motto = userProfile?.motto?.ifBlank { null } ?: myOrgRecord?.motto?.ifBlank { null }
+            val subaccount = userProfile?.paystackSubaccount ?: myOrgRecord?.paystackSubaccount
+
+            val hasOrgFields = isOrg ||
+                orgType != null ||
+                accStatus != null ||
+                accBody != null ||
+                regId != null ||
+                baseCurr != null ||
+                motto != null ||
+                subaccount != null
+
+            if (hasOrgFields) {
+                item {
+                    Text(
+                        text = "Institution & Compliance Details",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            orgType?.let {
+                                ProfileDetailRow(Icons.Default.Category, "Organization Type", it.replaceFirstChar { c -> c.uppercase() })
+                            }
+                            userProfile?.institutionPhase?.ifBlank { null }?.let {
+                                ProfileDetailRow(Icons.Default.School, "Education Phase", it.replaceFirstChar { c -> c.uppercase() })
+                            }
+                            accStatus?.let {
+                                ProfileDetailRow(
+                                    icon = Icons.Default.Verified,
+                                    label = "Accreditation",
+                                    value = it.replaceFirstChar { c -> c.uppercase() },
+                                    valueColor = if (userProfile?.isAccredited == true || myOrgRecord?.isAccredited == true) BackpackStatusGreen else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            accBody?.let {
+                                ProfileDetailRow(Icons.Default.AccountBalance, "Accrediting Body", it)
+                            }
+                            regId?.let {
+                                ProfileDetailRow(Icons.Default.Badge, "Registration ID", it)
+                            }
+                            baseCurr?.let {
+                                ProfileDetailRow(Icons.Default.Payments, "Base Currency", it.uppercase())
+                            }
+                            motto?.let {
+                                ProfileDetailRow(Icons.Default.FormatQuote, "Motto", it)
+                            }
+                            subaccount?.let { sub ->
+                                ProfileDetailRow(
+                                    icon = Icons.Default.AccountBalanceWallet,
+                                    label = "Payout Settlement",
+                                    value = "${sub.bank_name ?: sub.business_name} (${sub.currency})",
+                                    valueColor = BackpackStatusGreen
                                 )
                             }
                         }
-                        if (acc.examTimeMultiplier > 1.0) {
-                            Text(
-                                text = "Exam Time Multiplier: ${acc.examTimeMultiplier}x",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = BackpackBluePrimary
-                            )
-                        }
-                        if (acc.disabilityCategories.isNotEmpty()) {
-                            Text("Categories: ${acc.disabilityCategories.joinToString(", ")}", fontSize = 12.sp)
-                        }
-                        acc.otherCategoryDescription?.ifBlank { null }?.let {
-                            Text("Other Category: $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (acc.preferredFormatting.isNotEmpty()) {
-                            Text("Formatting: ${acc.preferredFormatting.joinToString(", ")}", fontSize = 12.sp)
-                        }
-                        if (acc.requestedServices.isNotEmpty()) {
-                            Text("Requested Services: ${acc.requestedServices.joinToString(", ")}", fontSize = 12.sp)
-                        }
-                        acc.emergencyHealthNotice?.ifBlank { null }?.let {
-                            Text("Emergency Notice: $it", fontSize = 12.sp, color = BackpackStatusOrange, fontWeight = FontWeight.SemiBold)
-                        }
-                        acc.medicalNotes?.ifBlank { null }?.let {
-                            Text("Medical Notes: $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
                     }
                 }
             }
-        }
 
-        // Certificates & Uploaded Credentials
-        val docs = userProfile?.userDocuments.orEmpty()
-        if (docs.isNotEmpty()) {
-            item {
-                Text(
-                    text = "Credentials & Documents (${docs.size})",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-            }
-            items(docs, key = { it.id.ifBlank { it.title + it.uploadedAt } }) { doc: UserDocument ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            if (doc.url.startsWith("http", ignoreCase = true)) openUrl(doc.url)
-                            else previewDoc = doc.title to doc.url
-                        },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+            // CV / Resume
+            userProfile?.cvUrl?.ifBlank { null }?.let { cv ->
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Verified, contentDescription = null, tint = BackpackBluePrimary)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(doc.title.ifBlank { "Document" }, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                val meta = listOfNotNull(
-                                    doc.category.uppercase(),
-                                    doc.uploadedAt.take(10).ifBlank { null }
-                                ).joinToString(" • ")
-                                Text(meta, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Description, contentDescription = null, tint = BackpackBluePrimary)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text("Curriculum Vitae (CV / Resume)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Text("Synced with Backpack profile", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (cv.startsWith("http", ignoreCase = true)) openUrl(cv)
+                                    else previewDoc = "Curriculum Vitae" to cv
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("View", fontSize = 12.sp)
                             }
                         }
-                        Icon(Icons.Default.OpenInNew, contentDescription = "View document", tint = BackpackBluePrimary)
                     }
                 }
             }
-        }
 
-        // Sign Out Button
-        item {
-            Spacer(modifier = Modifier.height(6.dp))
-            OutlinedButton(
-                onClick = onSignOut,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("sign_out_button"),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Icon(imageVector = Icons.Default.ExitToApp, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Sign Out of Backpack", fontWeight = FontWeight.Bold)
+            // Special Needs & Accommodations
+            userProfile?.accommodations?.let { acc ->
+                item {
+                    Text(
+                        text = "Accessibility & Exam Accommodations",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Accommodations Profile", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Surface(
+                                    color = if (acc.enabled) BackpackStatusGreen.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (acc.enabled) "ACTIVE" else "DISABLED",
+                                        color = if (acc.enabled) BackpackStatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            if (acc.examTimeMultiplier > 1.0) {
+                                Text(
+                                    text = "Exam Time Multiplier: ${acc.examTimeMultiplier}x",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BackpackBluePrimary
+                                )
+                            }
+                            if (acc.disabilityCategories.isNotEmpty()) {
+                                Text("Categories: ${acc.disabilityCategories.joinToString(", ")}", fontSize = 12.sp)
+                            }
+                            acc.otherCategoryDescription?.ifBlank { null }?.let {
+                                Text("Other Category: $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (acc.preferredFormatting.isNotEmpty()) {
+                                Text("Formatting: ${acc.preferredFormatting.joinToString(", ")}", fontSize = 12.sp)
+                            }
+                            if (acc.requestedServices.isNotEmpty()) {
+                                Text("Requested Services: ${acc.requestedServices.joinToString(", ")}", fontSize = 12.sp)
+                            }
+                            acc.emergencyHealthNotice?.ifBlank { null }?.let {
+                                Text("Emergency Notice: $it", fontSize = 12.sp, color = BackpackStatusOrange, fontWeight = FontWeight.SemiBold)
+                            }
+                            acc.medicalNotes?.ifBlank { null }?.let {
+                                Text("Medical Notes: $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
             }
-        }
 
-        item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Backpack • v${com.example.BuildConfig.VERSION_NAME}",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("profile_app_version_text")
-                )
+            // Certificates & Uploaded Credentials
+            val docs = userProfile?.userDocuments.orEmpty()
+            if (docs.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Credentials & Documents (${docs.size})",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+                items(docs, key = { it.id.ifBlank { it.title + it.uploadedAt } }) { doc: UserDocument ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (doc.url.startsWith("http", ignoreCase = true)) openUrl(doc.url)
+                                else previewDoc = doc.title to doc.url
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Verified, contentDescription = null, tint = BackpackBluePrimary)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(doc.title.ifBlank { "Document" }, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    val meta = listOfNotNull(
+                                        doc.category.uppercase(),
+                                        doc.uploadedAt.take(10).ifBlank { null }
+                                    ).joinToString(" • ")
+                                    Text(meta, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Icon(Icons.Default.OpenInNew, contentDescription = "View document", tint = BackpackBluePrimary)
+                        }
+                    }
+                }
+            }
+
+            // Digital Member ID & Account Mode Switch
+            if (userProfile != null) {
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showMemberIdDialog = true }
+                            .testTag("profile_member_id_card"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Badge, contentDescription = null, tint = BackpackBluePrimary)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text("Backpack Digital Member ID", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Text(
+                                        text = com.example.core.account.MemberIdAndRoleHelper.buildMemberIdCode(
+                                            userId = userProfile.userId,
+                                            role = userProfile.role,
+                                            customCode = userProfile.memberCode
+                                        ),
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Icon(Icons.Default.ChevronRight, contentDescription = "Open Member ID", tint = BackpackBluePrimary)
+                        }
+                    }
+                }
+
+                val canOfferRoleSwitch = !userProfile.email.equals("ekenehq@gmail.com", ignoreCase = true) &&
+                    (userProfile.userRole == com.example.data.model.UserRole.STUDENT ||
+                        userProfile.userRole == com.example.data.model.UserRole.INSTRUCTOR)
+                if (canOfferRoleSwitch) {
+                    item {
+                        val targetMode = if (userProfile.userRole == com.example.data.model.UserRole.STUDENT) "Instructor" else "Student"
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showRoleSwitchDialog = true }
+                                .testTag("profile_role_switch_card"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = BackpackBluePrimary)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
+                                        Text("Switch to $targetMode Mode", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Text(
+                                            text = "Switch between Student & Instructor workspaces",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Icon(Icons.Default.ChevronRight, contentDescription = "Switch account mode", tint = BackpackBluePrimary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sign Out Button
+            item {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onSignOut,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("sign_out_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.ExitToApp, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Sign Out of Backpack", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Backpack • v${com.example.BuildConfig.VERSION_NAME}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("profile_app_version_text")
+                    )
+                }
             }
         }
     }
+
+    if (showEditProfileSheet && userProfile != null) {
+        EditProfileSheet(
+            userProfile = userProfile,
+            isSaving = isSavingProfile,
+            onSave = { draft ->
+                viewModel.saveUserProfile(
+                    draft = draft,
+                    isOrganization = isOrg,
+                    isStudent = isStudent,
+                    onSuccess = { showEditProfileSheet = false }
+                )
+            },
+            onDismiss = { showEditProfileSheet = false }
+        )
     }
 
     previewDoc?.let { (title, url) ->
@@ -542,6 +910,64 @@ fun ProfileAlertsScreen(
             url = url,
             onDismiss = { previewDoc = null }
         )
+    }
+
+    if (showMemberIdDialog && userProfile != null) {
+        MemberIdCardDialog(
+            userProfile = userProfile,
+            orgName = orgName,
+            onDismiss = { showMemberIdDialog = false }
+        )
+    }
+
+    if (showRoleSwitchDialog && userProfile != null) {
+        RoleSwitchDialog(
+            userProfile = userProfile,
+            courses = courses,
+            orgMembers = orgMembers,
+            enrollmentRequests = enrollmentRequests,
+            onSwitched = {},
+            onDismiss = { showRoleSwitchDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun ProfileStatCard(
+    value: String,
+    label: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp, horizontal = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = BackpackBluePrimary,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = value,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

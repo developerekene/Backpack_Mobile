@@ -61,6 +61,9 @@ import com.example.ui.progress.ProgressScreen
 import com.example.ui.progress.ProgressViewModel
 import com.example.ui.submissions.SubmissionsReviewScreen
 import com.example.ui.submissions.SubmissionsViewModel
+import com.example.core.deeplink.DeepLinkTarget
+import com.example.ui.courses.AddCourseScreen
+import com.example.ui.launchbox.LaunchBoxScreen
 import com.example.ui.theme.BackpackPrimaryBlue
 import com.example.util.WebPortalLauncher
 
@@ -75,6 +78,7 @@ fun MainScreen(
     submissionsViewModel: SubmissionsViewModel,
     eventsViewModel: EventsViewModel,
     journalViewModel: JournalViewModel,
+    pollsViewModel: com.example.ui.polls.PollsViewModel,
     liveCallViewModel: LiveCallViewModel,
     userProfile: UserProfile?,
     isDarkMode: Boolean,
@@ -87,6 +91,8 @@ fun MainScreen(
     onEnterPip: (() -> Unit)? = null,
     initialDestination: String? = null,
     onDestinationHandled: () -> Unit = {},
+    pendingDeepLink: DeepLinkTarget? = null,
+    onDeepLinkHandled: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -136,6 +142,8 @@ fun MainScreen(
     var dismissedCallKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingOpenEventId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingOpenPostId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingOpenPollId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingOpenCourseId by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(activeLiveCall) {
         onActiveLiveCallChanged(activeLiveCall != null)
@@ -161,12 +169,52 @@ fun MainScreen(
                     currentSubScreen = null
                     selectedTab = 3
                 }
+                "polls", "poll" -> {
+                    currentSubScreen = "polls"
+                }
                 else -> {
                     currentSubScreen = initialDestination
                 }
             }
             onDestinationHandled()
         }
+    }
+
+    LaunchedEffect(pendingDeepLink) {
+        val target = pendingDeepLink ?: return@LaunchedEffect
+        when (target.destination) {
+            "polls" -> {
+                pendingOpenPollId = target.itemId
+                currentSubScreen = "polls"
+            }
+            "events" -> {
+                currentSubScreen = null
+                pendingOpenEventId = target.itemId
+                selectedTab = 2
+            }
+            "journal" -> {
+                currentSubScreen = null
+                pendingOpenPostId = target.itemId
+                selectedTab = 3
+            }
+            "courses" -> {
+                currentSubScreen = null
+                if (!target.itemId.isNullOrBlank()) {
+                    pendingOpenCourseId = target.itemId
+                } else {
+                    coursesViewModel.clearSelectedCourse()
+                }
+                selectedTab = 1
+            }
+            "add_course" -> currentSubScreen = "add_course"
+            "launch_box" -> currentSubScreen = "launch_box"
+            "attendance", "profile", "notifications", "accessibility" -> currentSubScreen = target.destination
+            else -> {
+                currentSubScreen = null
+                selectedTab = 0
+            }
+        }
+        onDeepLinkHandled()
     }
 
     BackHandler(enabled = showHamburgerDrawer) {
@@ -186,6 +234,32 @@ fun MainScreen(
     val orgMembers by homeViewModel.orgMembers.collectAsStateWithLifecycle()
     val visibleAppEvents by eventsViewModel.visibleEvents.collectAsStateWithLifecycle()
     val visibleJournalPosts by journalViewModel.visiblePosts.collectAsStateWithLifecycle()
+    val visiblePolls by pollsViewModel.visiblePolls.collectAsStateWithLifecycle()
+    val myPollVotes by pollsViewModel.myVotes.collectAsStateWithLifecycle()
+    val isPollSubmitting by pollsViewModel.isSubmitting.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingOpenCourseId, allCourses) {
+        val cid = pendingOpenCourseId ?: return@LaunchedEffect
+        val matched = allCourses.firstOrNull { it.id == cid }
+        if (matched != null) {
+            coursesViewModel.selectCourse(matched)
+            selectedTab = 1
+            pendingOpenCourseId = null
+        }
+    }
+
+    val liveEventsNow = remember(visibleAppEvents) {
+        visibleAppEvents.filter { it.liveSessionActive }
+    }
+    val latestPolls = remember(visiblePolls) {
+        visiblePolls.sortedByDescending { it.createdAt }.take(3)
+    }
+    val latestPublishedJournalPosts = remember(visibleJournalPosts) {
+        visibleJournalPosts
+            .filter { it.isApproved || it.approvalStatus.isBlank() }
+            .sortedByDescending { it.createdAt }
+            .take(3)
+    }
 
     // Exact Web parity (`IncomingLiveClassCallModal.tsx`): student enrolled/added course IDs
     val myStudentCourseIds = remember(uid, userProfile?.email, enrollmentRequests, orgMembers, allCourses) {
@@ -319,6 +393,7 @@ fun MainScreen(
             viewModel = liveCallViewModel,
             activeEvent = matchedEvent,
             scheduleOwnerDocId = matchedSchedOwner,
+            pollsViewModel = pollsViewModel,
             initialMicOn = activeCallInitialMicOn,
             initialCamOn = activeCallInitialCamOn,
             isInPipMode = isInPipMode,
@@ -363,6 +438,31 @@ fun MainScreen(
             "accessibility" -> {
                 AccessibilityMenuScreen(
                     userProfile = userProfile,
+                    onNavigateBack = { currentSubScreen = null }
+                )
+            }
+            "polls" -> {
+                com.example.ui.polls.PollsScreen(
+                    viewModel = pollsViewModel,
+                    onNavigateBack = { currentSubScreen = null },
+                    initialSelectedPollId = pendingOpenPollId,
+                    onInitialPollHandled = { pendingOpenPollId = null }
+                )
+            }
+            "add_course" -> {
+                AddCourseScreen(
+                    coursesViewModel = coursesViewModel,
+                    userProfile = userProfile,
+                    organizations = organizations,
+                    onNavigateBack = { currentSubScreen = null },
+                    onCourseCreated = {
+                        currentSubScreen = null
+                        selectedTab = 1
+                    }
+                )
+            }
+            "launch_box" -> {
+                LaunchBoxScreen(
                     onNavigateBack = { currentSubScreen = null }
                 )
             }
@@ -510,6 +610,40 @@ fun MainScreen(
                                             },
                                             onOpenAttendanceHub = {
                                                 currentSubScreen = "attendance"
+                                            },
+                                            liveEventsNow = liveEventsNow,
+                                            latestPolls = latestPolls,
+                                            pollVotes = myPollVotes,
+                                            isPollSubmitting = isPollSubmitting,
+                                            latestJournalPosts = latestPublishedJournalPosts,
+                                            onOpenEvent = { evt ->
+                                                pendingOpenEventId = evt.id
+                                                selectedTab = 2
+                                            },
+                                            onOpenAllEvents = {
+                                                selectedTab = 2
+                                            },
+                                            onCastPollVote = { poll, optIds, rating ->
+                                                pollsViewModel.castVote(poll, optIds, rating)
+                                            },
+                                            onSharePoll = { poll ->
+                                                pollsViewModel.recordShare(poll.id)
+                                                val shareText = "${poll.question}\n\nVote on Backpack Polls:\nhttps://backpack-edu.com/polls/${poll.id}"
+                                                val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(android.content.Intent.EXTRA_SUBJECT, poll.question)
+                                                    putExtra(android.content.Intent.EXTRA_TEXT, shareText)
+                                                }
+                                                runCatching {
+                                                    context.startActivity(android.content.Intent.createChooser(sendIntent, "Share Poll"))
+                                                }
+                                            },
+                                            onOpenJournalPost = { post ->
+                                                pendingOpenPostId = post.id
+                                                selectedTab = 3
+                                            },
+                                            onOpenAllJournal = {
+                                                selectedTab = 3
                                             }
                                         )
                                         1 -> CoursesScreen(
@@ -602,7 +736,7 @@ fun MainScreen(
                                     modifier = Modifier.size(32.dp)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Text("Backpack Menu", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                Text("Backpack", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                             }
                             IconButton(onClick = { showHamburgerDrawer = false }) {
                                 Icon(Icons.Default.Close, contentDescription = "Close Menu")
@@ -691,6 +825,44 @@ fun MainScreen(
                                 }
                             )
 
+                            // All roles: Polls (Web /polls -> Polls.tsx)
+                            NavigationMenuItem(
+                                icon = Icons.Default.Poll,
+                                label = "Polls",
+                                testTag = "drawer_polls_item",
+                                onClick = {
+                                    showHamburgerDrawer = false
+                                    currentSubScreen = "polls"
+                                }
+                            )
+
+                            // Web-restricted Academic Hubs (Basic Results / Higher Education / Report Card Verification)
+                            val orgTypeLower = userProfile?.orgType?.lowercase().orEmpty()
+                            val resultsPortalPath = if (orgTypeLower.contains("higher") || orgTypeLower.contains("university") || orgTypeLower.contains("college")) {
+                                "https://backpack-edu.com/higher-education"
+                            } else {
+                                "https://backpack-edu.com/results"
+                            }
+                            NavigationMenuItem(
+                                icon = Icons.Default.Grading,
+                                label = "Results & Report Cards (Web)",
+                                testTag = "drawer_results_web_item",
+                                onClick = {
+                                    showHamburgerDrawer = false
+                                    WebPortalLauncher.openUrlInBrowser(context, resultsPortalPath)
+                                }
+                            )
+
+                            NavigationMenuItem(
+                                icon = Icons.Default.Verified,
+                                label = "Verify Report Card (Web)",
+                                testTag = "drawer_verify_report_web_item",
+                                onClick = {
+                                    showHamburgerDrawer = false
+                                    WebPortalLauncher.openUrlInBrowser(context, "https://backpack-edu.com/verify-report-card")
+                                }
+                            )
+
                             // Instructor / Organization: My Payslips / Instructor Payroll
                             if (isInstructorUser || isOrgUser) {
                                 NavigationMenuItem(
@@ -704,7 +876,7 @@ fun MainScreen(
                                 )
                             }
 
-                            // Instructor / Organization: Add Course
+                            // Instructor / Organization: Add Course (Native)
                             if (isInstructorUser || isOrgUser) {
                                 NavigationMenuItem(
                                     icon = Icons.Default.AddCircleOutline,
@@ -712,7 +884,7 @@ fun MainScreen(
                                     testTag = "drawer_add_course_item",
                                     onClick = {
                                         showHamburgerDrawer = false
-                                        WebPortalLauncher.openUrlInBrowser(context, "https://backpack-edu.com/upload-course")
+                                        currentSubScreen = "add_course"
                                     }
                                 )
                             }
@@ -743,14 +915,14 @@ fun MainScreen(
                                 )
                             }
 
-                            // All roles: Launch Box (Web Navbar.tsx line 464-472)
+                            // All roles: Launch Box (Native)
                             NavigationMenuItem(
                                 icon = Icons.Default.RocketLaunch,
                                 label = "Launch Box",
                                 testTag = "drawer_launch_box_item",
                                 onClick = {
                                     showHamburgerDrawer = false
-                                    WebPortalLauncher.openUrlInBrowser(context, "https://backpack-edu.com/lunch")
+                                    currentSubScreen = "launch_box"
                                 }
                             )
 

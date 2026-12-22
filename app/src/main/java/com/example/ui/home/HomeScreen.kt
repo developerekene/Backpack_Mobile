@@ -38,7 +38,18 @@ fun HomeScreen(
     onNavigateToCourses: () -> Unit,
     onOpenCourse: (CourseItem) -> Unit = { onNavigateToCourses() },
     onOpenCourseTab: (CourseItem, String) -> Unit = { course, _ -> onOpenCourse(course) },
-    onOpenAttendanceHub: () -> Unit = {}
+    onOpenAttendanceHub: () -> Unit = {},
+    liveEventsNow: List<AppEvent> = emptyList(),
+    latestPolls: List<PlatformPoll> = emptyList(),
+    pollVotes: Map<String, PollVoteRecord> = emptyMap(),
+    isPollSubmitting: Boolean = false,
+    latestJournalPosts: List<JournalPost> = emptyList(),
+    onOpenEvent: (AppEvent) -> Unit = {},
+    onOpenAllEvents: () -> Unit = {},
+    onCastPollVote: (PlatformPoll, List<String>, Int?) -> Unit = { _, _, _ -> },
+    onSharePoll: (PlatformPoll) -> Unit = {},
+    onOpenJournalPost: (JournalPost) -> Unit = {},
+    onOpenAllJournal: () -> Unit = {}
 ) {
     val events by viewModel.events.collectAsStateWithLifecycle()
     val liveProfile by viewModel.userProfile.collectAsStateWithLifecycle()
@@ -98,11 +109,22 @@ fun HomeScreen(
                     assessments = assessments,
                     submissions = submissions,
                     events = events,
+                    liveEventsNow = liveEventsNow,
+                    latestPolls = latestPolls,
+                    pollVotes = pollVotes,
+                    isPollSubmitting = isPollSubmitting,
+                    latestJournalPosts = latestJournalPosts,
                     onCheckIn = { viewModel.checkIn(it) },
                     onOpenCourse = onOpenCourse,
                     onOpenCourseTab = onOpenCourseTab,
                     onNavigateToCourses = onNavigateToCourses,
-                    onOpenAttendanceHub = onOpenAttendanceHub
+                    onOpenAttendanceHub = onOpenAttendanceHub,
+                    onOpenEvent = onOpenEvent,
+                    onOpenAllEvents = onOpenAllEvents,
+                    onCastPollVote = onCastPollVote,
+                    onSharePoll = onSharePoll,
+                    onOpenJournalPost = onOpenJournalPost,
+                    onOpenAllJournal = onOpenAllJournal
                 )
                 UserRole.INSTRUCTOR -> InstructorDashboardView(
                     userProfile = activeProfile,
@@ -116,13 +138,24 @@ fun HomeScreen(
                     submissions = submissions,
                     attendanceRecords = attendanceRecords,
                     events = events,
+                    liveEventsNow = liveEventsNow,
+                    latestPolls = latestPolls,
+                    pollVotes = pollVotes,
+                    isPollSubmitting = isPollSubmitting,
+                    latestJournalPosts = latestJournalPosts,
                     isSubmitting = isSubmitting,
                     onApproveEnrollment = { req, done -> viewModel.approveEnrollmentRequest(req, done) },
                     onRejectEnrollment = { req, reason, done -> viewModel.rejectEnrollmentRequest(req, reason, done) },
                     onCheckIn = { viewModel.checkIn(it) },
                     onOpenCourse = onOpenCourse,
                     onOpenCourseTab = onOpenCourseTab,
-                    onOpenAttendanceHub = onOpenAttendanceHub
+                    onOpenAttendanceHub = onOpenAttendanceHub,
+                    onOpenEvent = onOpenEvent,
+                    onOpenAllEvents = onOpenAllEvents,
+                    onCastPollVote = onCastPollVote,
+                    onSharePoll = onSharePoll,
+                    onOpenJournalPost = onOpenJournalPost,
+                    onOpenAllJournal = onOpenAllJournal
                 )
                 UserRole.ORGANISATION -> OrganisationDashboardView(
                     userProfile = activeProfile,
@@ -138,13 +171,24 @@ fun HomeScreen(
                     submissions = submissions,
                     attendanceRecords = attendanceRecords,
                     events = events,
+                    liveEventsNow = liveEventsNow,
+                    latestPolls = latestPolls,
+                    pollVotes = pollVotes,
+                    isPollSubmitting = isPollSubmitting,
+                    latestJournalPosts = latestJournalPosts,
                     isSubmitting = isSubmitting,
                     onApproveEnrollment = { req, done -> viewModel.approveEnrollmentRequest(req, done) },
                     onRejectEnrollment = { req, reason, done -> viewModel.rejectEnrollmentRequest(req, reason, done) },
                     onCheckIn = { viewModel.checkIn(it) },
                     onOpenCourse = onOpenCourse,
                     onOpenCourseTab = onOpenCourseTab,
-                    onOpenAttendanceHub = onOpenAttendanceHub
+                    onOpenAttendanceHub = onOpenAttendanceHub,
+                    onOpenEvent = onOpenEvent,
+                    onOpenAllEvents = onOpenAllEvents,
+                    onCastPollVote = onCastPollVote,
+                    onSharePoll = onSharePoll,
+                    onOpenJournalPost = onOpenJournalPost,
+                    onOpenAllJournal = onOpenAllJournal
                 )
             }
         }

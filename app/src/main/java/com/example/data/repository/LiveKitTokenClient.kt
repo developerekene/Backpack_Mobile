@@ -138,4 +138,115 @@ object LiveKitTokenClient {
             client.newCall(request).execute().close()
         }
     }
+
+    suspend fun fetchBreakoutState(
+        roomName: String,
+        courseId: String? = null,
+        eventId: String? = null
+    ): JSONObject? = withContext(Dispatchers.IO) {
+        runCatching {
+            val params = buildString {
+                append("room=").append(java.net.URLEncoder.encode(roomName, "UTF-8"))
+                if (!courseId.isNullOrBlank()) {
+                    append("&courseId=").append(java.net.URLEncoder.encode(courseId, "UTF-8"))
+                }
+                if (!eventId.isNullOrBlank()) {
+                    append("&eventId=").append(java.net.URLEncoder.encode(eventId, "UTF-8"))
+                }
+            }
+            val request = Request.Builder()
+                .url("$PROD_BACKEND_URL/api/breakout/state?$params")
+                .get()
+                .header("Accept", "application/json")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val body = response.body?.string().orEmpty()
+                val json = JSONObject(body)
+                if (json.optBoolean("success", false)) json.optJSONObject("breakout") else null
+            }
+        }.getOrNull()
+    }
+
+    suspend fun requestBreakoutRoomToken(
+        mainRoomName: String,
+        targetRoomId: String,
+        participantIdentity: String,
+        participantName: String,
+        userId: String,
+        role: String,
+        isHost: Boolean,
+        courseId: String? = null,
+        eventId: String? = null
+    ): Result<LiveKitTokenResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject().apply {
+                put("room", mainRoomName)
+                put("targetRoomId", targetRoomId)
+                put("identity", participantIdentity)
+                put("displayName", participantName)
+                put("participantName", participantName)
+                put("userId", userId)
+                put("rawUserId", userId)
+                put("role", role)
+                put("isHost", isHost)
+                if (!courseId.isNullOrBlank()) put("courseId", courseId)
+                if (!eventId.isNullOrBlank()) put("eventId", eventId)
+            }.toString()
+            val request = Request.Builder()
+                .url("$PROD_BACKEND_URL/api/breakout/token")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .header("X-Requested-With", "XMLHttpRequest")
+                .build()
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                if (!response.isSuccessful || json?.optBoolean("success", false) != true) {
+                    val err = json?.optString("error").orEmpty().ifBlank { "Unable to join breakout room." }
+                    throw IllegalStateException(err)
+                }
+                val token = json.optString("token").orEmpty()
+                val wsUrl = json.optString("livekitUrl").orEmpty().ifBlank { json.optString("wsUrl").orEmpty() }
+                val lkRoomName = json.optString("livekitRoomName").ifBlank { null }
+                if (token.isBlank() || wsUrl.isBlank()) {
+                    throw IllegalStateException("Breakout room credentials were missing.")
+                }
+                LiveKitTokenResponse(token = token, wsUrl = wsUrl, canonicalRoomName = lkRoomName)
+            }
+        }
+    }
+
+    suspend fun notifyLeaveBreakoutRoom(
+        mainRoomName: String,
+        participantIdentity: String,
+        participantName: String,
+        userId: String,
+        role: String,
+        isHost: Boolean,
+        courseId: String? = null,
+        eventId: String? = null
+    ) = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject().apply {
+                put("room", mainRoomName)
+                put("identity", participantIdentity)
+                put("displayName", participantName)
+                put("userId", userId)
+                put("rawUserId", userId)
+                put("role", role)
+                put("isHost", isHost)
+                if (!courseId.isNullOrBlank()) put("courseId", courseId)
+                if (!eventId.isNullOrBlank()) put("eventId", eventId)
+            }.toString()
+            val request = Request.Builder()
+                .url("$PROD_BACKEND_URL/api/breakout/leave-room")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .build()
+            client.newCall(request).execute().close()
+        }
+    }
 }
