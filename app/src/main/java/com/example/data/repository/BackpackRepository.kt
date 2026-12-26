@@ -1483,6 +1483,84 @@ class BackpackRepository(context: Context) {
         }
     }
 
+    suspend fun markAllNotificationsAsRead(): Boolean {
+        val uid = currentUserId()
+        if (uid.isBlank()) return false
+        return updateListFieldInDoc(uid, "notifications") { list ->
+            list.map { item ->
+                item.toMutableMap().apply { put("read", true) }
+            }
+        }
+    }
+
+    suspend fun deleteNotification(notificationId: String): Boolean {
+        val uid = currentUserId()
+        if (uid.isBlank()) return false
+        return updateListFieldInDoc(uid, "notifications") { list ->
+            list.filterNot { item -> item["id"]?.toString() == notificationId }
+        }
+    }
+
+    suspend fun clearAllNotifications(): Boolean {
+        val uid = currentUserId()
+        if (uid.isBlank()) return false
+        return updateListFieldInDoc(uid, "notifications") { emptyList() }
+    }
+
+    suspend fun addSelfNotification(
+        title: String,
+        message: String,
+        type: String = "info",
+        courseId: String? = null,
+        linkUrl: String? = null
+    ): Boolean {
+        val uid = currentUserId()
+        if (uid.isBlank()) return false
+        return pushUserNotification(
+            targetUserId = uid,
+            title = title,
+            message = message,
+            type = type,
+            linkUrl = linkUrl,
+            courseId = courseId
+        )
+    }
+
+    /**
+     * Syncs Special Needs & Exam Accommodations directly to `backpack/{uid}` ->
+     * `user.personalInformation.accommodations`, matching Web `UniversalAccessibilityModal.tsx`
+     * & `AuthContext.tsx` (`updateCurrentUser`).
+     */
+    suspend fun updateUserAccommodations(
+        accommodations: SpecialNeedsAccommodations
+    ): Result<String> {
+        val uid = currentUserId()
+        if (uid.isBlank()) return Result.failure(IllegalStateException("Not signed in."))
+        val accMap = linkedMapOf<String, Any?>(
+            "enabled" to accommodations.enabled,
+            "disabilityCategories" to accommodations.disabilityCategories,
+            "otherCategoryDescription" to accommodations.otherCategoryDescription?.trim()?.ifBlank { null },
+            "examTimeMultiplier" to accommodations.examTimeMultiplier,
+            "preferredFormatting" to accommodations.preferredFormatting,
+            "medicalNotes" to accommodations.medicalNotes?.trim()?.ifBlank { null },
+            "emergencyHealthNotice" to accommodations.emergencyHealthNotice?.trim()?.ifBlank { null },
+            "requestedServices" to accommodations.requestedServices,
+            "allowInstructorVisibility" to (accommodations.allowInstructorVisibility ?: true),
+            "allowReviewerVisibility" to (accommodations.allowReviewerVisibility ?: true),
+            "updatedAt" to (accommodations.updatedAt ?: isoNowUtc())
+        ).filterValues { it != null }
+
+        val ok = performStickyUpdate(
+            uid,
+            linkedMapOf("personalInformation.accommodations" to accMap)
+        )
+        return if (ok) {
+            Result.success("Accommodations saved to your Backpack profile!")
+        } else {
+            Result.failure(IllegalStateException("Could not save accommodations. Please try again."))
+        }
+    }
+
     /**
      * Updates user/organization profile fields in `backpack/{uid}` -> `user.personalInformation`
      * using the exact Backpack Web schema (`AuthContext.tsx` -> `updateCurrentUser`).
@@ -1567,71 +1645,197 @@ class BackpackRepository(context: Context) {
      * matching Backpack Web's exact `AppContext.tsx` (`addCourse`) and `CourseUpload.tsx` schema.
      */
     suspend fun createCourse(
-        targetOrgUid: String,
+        payload: com.example.ui.courses.CourseCreationPayload,
         creatorId: String,
         creatorName: String,
-        isOrgCreator: Boolean,
-        title: String,
-        subtitle: String,
-        description: String,
-        category: String,
-        pacing: String,
-        price: Double,
-        currency: String,
-        fundingModel: String,
-        durationWeeks: Int?,
-        totalHours: Int?,
-        language: String,
-        qualificationTitle: String,
-        qualificationType: String,
-        sessionName: String,
-        requirements: String,
-        coverImageUrl: String
+        isOrgCreator: Boolean
     ): Result<String> {
-        val docId = targetOrgUid.trim().ifBlank { currentUserId() }
+        val docId = payload.targetOrgUid.trim().removePrefix("org_").ifBlank { currentUserId() }
         if (docId.isBlank()) return Result.failure(IllegalStateException("Not signed in."))
-        val cleanTitle = title.trim()
+        val cleanTitle = payload.title.trim()
         if (cleanTitle.isBlank()) return Result.failure(IllegalArgumentException("Course title is required."))
-        val cleanDesc = description.trim()
+        val cleanDesc = payload.description.trim()
         if (cleanDesc.isBlank()) return Result.failure(IllegalArgumentException("Course description is required."))
 
         val nowIso = isoNowUtc()
-        val courseId = "course_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(6)}"
-        val sessionId = if (sessionName.isNotBlank()) "sess_${System.currentTimeMillis()}" else null
+        val todayYmd = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.format(java.util.Date())
+        val courseId = "c_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(6)}"
+        val sessionId = "ses_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(4)}"
+        val calYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        val effectiveSessionName = payload.sessionName.trim().ifBlank { "$calYear/${calYear + 1} Academic Session" }
+        val initialAdmissionStatus = if (payload.admissionStatus == "closed") "closed" else "open"
+
+        val isDonations = payload.fundingModel == "donations_sponsorships"
+        val effectiveCost = if (isDonations) {
+            payload.tuitionCostPerStudent.coerceAtLeast(0.0)
+        } else {
+            payload.price.coerceAtLeast(0.0)
+        }
+        val paymentTermsAllowed = when {
+            isDonations -> "one-time"
+            payload.allowPayInFull && payload.allowInstallments -> "both"
+            payload.allowInstallments -> "installments"
+            else -> "one-time"
+        }
+
+        val accessLower = payload.accessDuration.lowercase()
+        val accessType = when {
+            accessLower.contains("removal") || accessLower.contains("graduate") -> "graduation_removal"
+            accessLower.contains("lifetime") -> "lifetime"
+            accessLower.contains("session") -> "session_bound"
+            else -> "fixed_term"
+        }
+
+        val initialSessionMap = linkedMapOf<String, Any?>(
+            "id" to sessionId,
+            "name" to effectiveSessionName,
+            "status" to initialAdmissionStatus,
+            "admissionPolicy" to if (payload.applicationDeadline.isNotBlank()) "fixed_session" else "rolling",
+            "startDate" to todayYmd,
+            "applicationDeadline" to payload.applicationDeadline.trim().ifBlank { null },
+            "createdAt" to nowIso,
+            "closedAt" to if (initialAdmissionStatus == "closed") nowIso else null,
+            "sessionStartedAt" to if (initialAdmissionStatus == "closed") nowIso else null
+        ).filterValues { it != null }
+
+        // Exact Web `preparedModules`: nested `sections` + flattened `items`
+        val preparedModules = payload.modules.mapNotNull { mod ->
+            val sectionMaps = mod.sections.map { sec ->
+                val secItems = sec.items.mapNotNull { lec ->
+                    val hasAny = lec.title.isNotBlank() || lec.content.isNotBlank() ||
+                        lec.url.isNotBlank() || lec.videoUrl.isNotBlank() ||
+                        lec.documentUrl.isNotBlank() || lec.embedUrl.isNotBlank()
+                    if (!hasAny) return@mapNotNull null
+                    linkedMapOf<String, Any?>(
+                        "id" to lec.id,
+                        "title" to lec.title.trim().ifBlank { "Untitled Lesson" },
+                        "type" to lec.type.ifBlank { "text" },
+                        "content" to lec.content.trim().ifBlank { null },
+                        "url" to lec.url.trim().ifBlank { null },
+                        "videoUrl" to lec.videoUrl.trim().ifBlank { null },
+                        "documentUrl" to lec.documentUrl.trim().ifBlank { null },
+                        "embedUrl" to lec.embedUrl.trim().ifBlank { null },
+                        "duration" to lec.duration.trim().ifBlank { null }
+                    ).filterValues { it != null }
+                }
+                linkedMapOf<String, Any?>(
+                    "id" to sec.id,
+                    "title" to sec.title.trim().ifBlank { "Section" },
+                    "items" to secItems
+                )
+            }
+            val flattenedItems = sectionMaps.flatMap { sec ->
+                @Suppress("UNCHECKED_CAST")
+                (sec["items"] as? List<Map<String, Any?>>).orEmpty()
+            }
+            if (mod.title.isBlank() && mod.description.isBlank() && flattenedItems.isEmpty()) {
+                return@mapNotNull null
+            }
+            linkedMapOf<String, Any?>(
+                "id" to mod.id,
+                "title" to mod.title.trim().ifBlank { "Untitled Module" },
+                "description" to mod.description.trim(),
+                "sections" to sectionMaps,
+                "items" to flattenedItems
+            )
+        }
+
+        val faqMaps = payload.faqs
+            .filter { it.question.isNotBlank() || it.answer.isNotBlank() }
+            .map { faq ->
+                linkedMapOf<String, Any>(
+                    "id" to faq.id,
+                    "question" to faq.question.trim(),
+                    "answer" to faq.answer.trim()
+                )
+            }
+
+        val cleanObjectives = payload.learningObjectives.map { it.trim() }.filter { it.isNotBlank() }
+        val cleanPrereqs = payload.prerequisites.map { it.trim() }.filter { it.isNotBlank() }
+        val cleanReqDocs = payload.requiredDocuments.map { it.trim() }.filter { it.isNotBlank() }
+        val resolvedInstructorId = payload.instructorId?.trim()?.ifBlank { null }
+            ?: if (!isOrgCreator && creatorId.isNotBlank()) creatorId else null
+        val resolvedInstructorName = payload.instructorName.trim().ifBlank { null }
+            ?: if (!isOrgCreator) creatorName.trim().ifBlank { null } else null
+
+        val parsedWeeks = Regex("\\d+").find(payload.durationWeeks)?.value?.toIntOrNull()
+        val parsedHours = Regex("\\d+").find(payload.totalHours)?.value?.toIntOrNull()
 
         val courseMap = linkedMapOf<String, Any?>(
             "id" to courseId,
-            "orgId" to docId,
+            "orgId" to payload.orgId.trim().ifBlank { docId },
             "createdBy" to creatorId.ifBlank { docId },
-            "title" to cleanTitle,
-            "subtitle" to subtitle.trim().ifBlank { null },
-            "description" to cleanDesc,
-            "category" to category.trim().ifBlank { "General" },
-            "pacing" to pacing.trim().ifBlank { "self-paced" },
-            "price" to if (fundingModel == "donations_sponsorships") 0.0 else price.coerceAtLeast(0.0),
-            "currency" to currency.trim().ifBlank { "USD" },
-            "fundingModel" to fundingModel.trim().ifBlank { "tuition" },
-            "durationWeeks" to durationWeeks,
-            "totalHours" to totalHours,
-            "language" to language.trim().ifBlank { "English" },
-            "qualificationTitle" to qualificationTitle.trim().ifBlank { null },
-            "qualificationType" to qualificationType.trim().ifBlank { null },
-            "requirements" to requirements.trim().ifBlank { null },
-            "coverImageUrl" to coverImageUrl.trim().ifBlank { null },
-            "admissionStatus" to "open",
-            "activeSessionId" to sessionId,
-            "activeSessionName" to sessionName.trim().ifBlank { null },
-            "instructorId" to if (!isOrgCreator) creatorId else null,
-            "instructorName" to if (!isOrgCreator) creatorName else null,
-            "instructors" to if (!isOrgCreator && creatorId.isNotBlank()) listOf(creatorId) else emptyList<String>(),
-            "modules" to emptyList<Map<String, Any?>>(),
-            "enrolledCount" to 0,
-            "approvalStatus" to if (isOrgCreator) "approved" else "pending",
+            "approvalStatus" to "pending",
             "submittedAt" to nowIso,
+            "title" to cleanTitle,
+            "subtitle" to payload.subtitle.trim().ifBlank { null },
+            "whyItMatters" to payload.whyItMatters.trim().ifBlank { null },
+            "description" to cleanDesc,
+            "category" to payload.category.trim().ifBlank { "General" },
+            "coverImageUrl" to payload.coverImageUrl.trim().ifBlank { null },
+            "price" to effectiveCost,
+            "currency" to payload.currency.trim().ifBlank { "NGN" },
+            "paymentTermsAllowed" to paymentTermsAllowed,
+            "fundingModel" to payload.fundingModel.trim().ifBlank { "direct_tuition" },
+            "tuitionCostPerStudent" to effectiveCost,
+            "totalDonationsReceived" to 0.0,
+            "installmentInterval" to if (!isDonations && payload.allowInstallments) payload.installmentInterval else null,
+            "customMilestonesText" to if (!isDonations && payload.allowInstallments && payload.installmentInterval == "custom") {
+                payload.customMilestonesText.trim().ifBlank { null }
+            } else null,
+            "pacing" to payload.pacing.trim().ifBlank { "blended" },
+            "durationWeeks" to (parsedWeeks ?: payload.durationWeeks.trim().ifBlank { null }),
+            "timeCommitment" to payload.timeCommitment.trim().ifBlank { null },
+            "totalHours" to (parsedHours ?: payload.totalHours.trim().ifBlank { null }),
+            "language" to payload.language.trim().ifBlank { "English" },
+            "subtitles" to payload.subtitles.map { it.trim() }.filter { it.isNotBlank() },
+            "accessDuration" to payload.accessDuration.trim().ifBlank { null },
+            "accessType" to accessType,
+            "studentRemovalOnGraduation" to payload.studentRemovalOnGraduation,
+            "learningObjectives" to cleanObjectives,
+            "prerequisites" to cleanPrereqs,
+            "requirements" to cleanPrereqs.joinToString("\n").ifBlank { null },
+            "requiredDocuments" to cleanReqDocs,
+            "qualificationTitle" to payload.qualificationTitle.trim().ifBlank { null },
+            "qualificationType" to payload.qualificationType.trim().ifBlank { null },
+            "certificationDetails" to payload.certificationDetails.trim().ifBlank { null },
+            "refundPolicy" to payload.refundPolicy.trim().ifBlank { null },
+            "instructorId" to resolvedInstructorId,
+            "instructorName" to resolvedInstructorName,
+            "instructorTitle" to payload.instructorTitle.trim().ifBlank { null },
+            "instructorBio" to payload.instructorBio.trim().ifBlank { null },
+            "instructors" to if (!resolvedInstructorId.isNullOrBlank()) listOf(resolvedInstructorId) else emptyList<String>(),
+            "faqs" to if (faqMaps.isNotEmpty()) faqMaps else null,
+            "admissionStatus" to initialAdmissionStatus,
+            "activeSessionId" to sessionId,
+            "activeSessionName" to effectiveSessionName,
+            "admissionSessions" to listOf(initialSessionMap),
+            "examAttendanceGateEnabled" to payload.examAttendanceGateEnabled,
+            "minAttendanceForExamPercent" to payload.minAttendanceForExamPercent.coerceIn(1, 100),
+            "modules" to preparedModules,
+            "enrolledCount" to 0,
             "createdAt" to nowIso
         ).filterValues { it != null }
 
         val saved = upsertInDocArray(docId, "course.courses", courseMap)
+        if (saved && !resolvedInstructorId.isNullOrBlank()) {
+            runCatching {
+                updateListFieldInDoc(docId, "orgMembers") { members ->
+                    members.map { m ->
+                        val mUid = m["userId"]?.toString().orEmpty()
+                        val mId = m["id"]?.toString().orEmpty()
+                        if (mUid == resolvedInstructorId || mId == resolvedInstructorId) {
+                            val existing = (m["courseIds"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
+                            if (courseId !in existing) {
+                                m.toMutableMap().apply { put("courseIds", (existing + courseId).distinct()) }
+                            } else m
+                        } else m
+                    }
+                }
+            }
+        }
         return if (saved) {
             Result.success(courseId)
         } else {

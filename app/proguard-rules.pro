@@ -18,10 +18,11 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
-# LiveKit, WebRTC & JNA (JNI/FFI native bindings)
+# LiveKit, WebRTC, AudioSwitch & JNA (JNI/FFI native bindings)
 -keep class io.livekit.** { *; }
 -keep class livekit.** { *; }
 -keep class org.webrtc.** { *; }
+-keep class com.twilio.audioswitch.** { *; }
 -keep class com.sun.jna.** { *; }
 -keep class * implements com.sun.jna.** { *; }
 -keepclassmembers class * extends com.sun.jna.** { *; }
@@ -29,6 +30,7 @@
 -dontwarn io.livekit.**
 -dontwarn livekit.**
 -dontwarn org.webrtc.**
+-dontwarn com.twilio.audioswitch.**
 -dontwarn org.jni_zero.**
 -dontwarn com.sun.jna.**
 -dontwarn gov.nist.**
@@ -53,6 +55,11 @@
 -dontwarn okio.**
 -dontwarn io.grpc.**
 -dontwarn com.google.protobuf.**
+
+# Google Mobile Ads SDK (AdMob — Families Self-Certified)
+-keep class com.google.android.gms.ads.** { *; }
+-dontwarn com.google.android.gms.ads.**
+-dontwarn com.google.android.gms.internal.ads.**
 
 # Preserve line numbers and source file names for Google Play Console ANR and crash analysis
 -keepattributes SourceFile,LineNumberTable

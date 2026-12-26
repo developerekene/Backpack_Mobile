@@ -21,8 +21,8 @@ enum class ThemeMode(val key: String, val label: String) {
 
 enum class FontScaleOption(val key: String, val label: String, val multiplier: Float) {
     NORMAL("normal", "Standard", 1.0f),
-    LARGE("large", "Large", 1.12f),
-    EXTRA_LARGE("extra_large", "Extra Large", 1.24f);
+    LARGE("large", "Large", 1.15f),
+    EXTRA_LARGE("extra_large", "Extra Large", 1.30f);
 
     companion object {
         fun fromKey(key: String?): FontScaleOption = entries.firstOrNull { it.key == key } ?: NORMAL
@@ -52,8 +52,42 @@ data class AppUserPreferences(
     val notifyCourseDeadlines: Boolean = true,
     // Weekly study goal target (minutes) & active streak days (yyyy-MM-dd)
     val weeklyGoalMinutes: Int = 180,
-    val activeStudyDates: Set<String> = emptySet()
+    val activeStudyDates: Set<String> = emptySet(),
+    // Universal Accessibility & Special Needs Suite (exact Web AccessibilityContext.tsx parity)
+    val dyslexicFont: Boolean = false,
+    val textScalePercent: Int = 100, // 100 | 115 | 130 | 145
+    val lineSpacing: String = "normal", // "normal" | "relaxed" | "loose"
+    val reducedMotion: Boolean = false,
+    val highContrast: Boolean = false,
+    val colorFilter: String = "none", // "none" | "soft-yellow" | "warm-sepia" | "calm-sage" | "high-contrast" | "dark-high-contrast"
+    val colorFilterIntensity: Float = 0.22f, // 0.1f..0.6f
+    val readingRulerEnabled: Boolean = false,
+    val readingRulerHeightDp: Int = 64, // 40 | 64 | 96 | 120
+    val readingRulerDim: Float = 0.40f, // 0.15f..0.75f
+    val ttsEnabled: Boolean = false,
+    val ttsRate: Float = 1.0f, // 0.75f | 1.0f | 1.25f | 1.5f | 2.0f
+    val ttsPitch: Float = 1.0f,
+    val examTimeMultiplier: Double = 1.0 // 1.0 | 1.25 | 1.5 | 2.0
 ) {
+    fun effectiveFontMultiplier(): Float {
+        return if (textScalePercent != 100) {
+            (textScalePercent / 100f).coerceIn(1.0f, 1.5f)
+        } else {
+            fontScale.multiplier
+        }
+    }
+
+    val hasActiveAccessibilityFeatures: Boolean
+        get() = dyslexicFont ||
+            textScalePercent != 100 ||
+            lineSpacing != "normal" ||
+            reducedMotion ||
+            highContrast ||
+            colorFilter != "none" ||
+            readingRulerEnabled ||
+            ttsEnabled ||
+            examTimeMultiplier > 1.0
+
     fun isCurrentlyInQuietHours(nowHour: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)): Boolean {
         if (!quietHoursEnabled) return false
         return if (quietStartHour <= quietEndHour) {
@@ -68,7 +102,7 @@ val LocalAppPreferences = staticCompositionLocalOf { AppUserPreferences() }
 
 /**
  * Local-only device preference store (SharedPreferences + StateFlow).
- * Completely client-side — never writes to or modifies the Firebase backend.
+ * Persists theme, security, bookmarks, notification digest, and the Universal Accessibility Suite.
  */
 class AppPreferencesStore private constructor(context: Context) {
 
@@ -81,9 +115,15 @@ class AppPreferencesStore private constructor(context: Context) {
     private fun loadInitial(): AppUserPreferences {
         val recentRaw = prefs.getString(KEY_RECENT_SEARCHES, "").orEmpty()
         val recents = recentRaw.split("||").map { it.trim() }.filter { it.isNotBlank() }.take(8)
+        val savedFontScale = FontScaleOption.fromKey(prefs.getString(KEY_FONT_SCALE, FontScaleOption.NORMAL.key))
+        val defaultPct = when (savedFontScale) {
+            FontScaleOption.NORMAL -> 100
+            FontScaleOption.LARGE -> 115
+            FontScaleOption.EXTRA_LARGE -> 130
+        }
         return AppUserPreferences(
             themeMode = ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.key)),
-            fontScale = FontScaleOption.fromKey(prefs.getString(KEY_FONT_SCALE, FontScaleOption.NORMAL.key)),
+            fontScale = savedFontScale,
             compactDensity = prefs.getBoolean(KEY_COMPACT_DENSITY, false),
             biometricLockEnabled = prefs.getBoolean(KEY_BIOMETRIC_LOCK, false),
             defaultJoinMicOn = prefs.getBoolean(KEY_DEFAULT_MIC_ON, true),
@@ -101,7 +141,21 @@ class AppPreferencesStore private constructor(context: Context) {
             notifyJournal = prefs.getBoolean(KEY_NOTIFY_JOURNAL, true),
             notifyCourseDeadlines = prefs.getBoolean(KEY_NOTIFY_COURSE_DEADLINES, true),
             weeklyGoalMinutes = prefs.getInt(KEY_WEEKLY_GOAL_MINUTES, 180).coerceIn(30, 1200),
-            activeStudyDates = prefs.getStringSet(KEY_ACTIVE_STUDY_DATES, emptySet())?.toSet().orEmpty()
+            activeStudyDates = prefs.getStringSet(KEY_ACTIVE_STUDY_DATES, emptySet())?.toSet().orEmpty(),
+            dyslexicFont = prefs.getBoolean(KEY_A11Y_DYSLEXIC_FONT, false),
+            textScalePercent = prefs.getInt(KEY_A11Y_TEXT_SCALE_PCT, defaultPct).coerceIn(100, 145),
+            lineSpacing = prefs.getString(KEY_A11Y_LINE_SPACING, "normal").orEmpty().ifBlank { "normal" },
+            reducedMotion = prefs.getBoolean(KEY_A11Y_REDUCED_MOTION, false),
+            highContrast = prefs.getBoolean(KEY_A11Y_HIGH_CONTRAST, false),
+            colorFilter = prefs.getString(KEY_A11Y_COLOR_FILTER, "none").orEmpty().ifBlank { "none" },
+            colorFilterIntensity = prefs.getFloat(KEY_A11Y_COLOR_INTENSITY, 0.22f).coerceIn(0.10f, 0.60f),
+            readingRulerEnabled = prefs.getBoolean(KEY_A11Y_RULER_ENABLED, false),
+            readingRulerHeightDp = prefs.getInt(KEY_A11Y_RULER_HEIGHT, 64).coerceIn(40, 140),
+            readingRulerDim = prefs.getFloat(KEY_A11Y_RULER_DIM, 0.40f).coerceIn(0.15f, 0.75f),
+            ttsEnabled = prefs.getBoolean(KEY_A11Y_TTS_ENABLED, false),
+            ttsRate = prefs.getFloat(KEY_A11Y_TTS_RATE, 1.0f).coerceIn(0.5f, 2.0f),
+            ttsPitch = prefs.getFloat(KEY_A11Y_TTS_PITCH, 1.0f).coerceIn(0.5f, 1.5f),
+            examTimeMultiplier = prefs.getFloat(KEY_A11Y_EXAM_MULTIPLIER, 1.0f).toDouble().coerceIn(1.0, 2.0)
         )
     }
 
@@ -115,8 +169,141 @@ class AppPreferencesStore private constructor(context: Context) {
     }
 
     fun setFontScale(option: FontScaleOption) {
-        prefs.edit().putString(KEY_FONT_SCALE, option.key).apply()
-        _preferences.update { it.copy(fontScale = option) }
+        val pct = when (option) {
+            FontScaleOption.NORMAL -> 100
+            FontScaleOption.LARGE -> 115
+            FontScaleOption.EXTRA_LARGE -> 130
+        }
+        prefs.edit()
+            .putString(KEY_FONT_SCALE, option.key)
+            .putInt(KEY_A11Y_TEXT_SCALE_PCT, pct)
+            .apply()
+        _preferences.update { it.copy(fontScale = option, textScalePercent = pct) }
+    }
+
+    fun setTextScalePercent(percent: Int) {
+        val clamped = percent.coerceIn(100, 145)
+        val mappedOption = when {
+            clamped >= 130 -> FontScaleOption.EXTRA_LARGE
+            clamped >= 115 -> FontScaleOption.LARGE
+            else -> FontScaleOption.NORMAL
+        }
+        prefs.edit()
+            .putInt(KEY_A11Y_TEXT_SCALE_PCT, clamped)
+            .putString(KEY_FONT_SCALE, mappedOption.key)
+            .apply()
+        _preferences.update { it.copy(textScalePercent = clamped, fontScale = mappedOption) }
+    }
+
+    fun setDyslexicFont(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_A11Y_DYSLEXIC_FONT, enabled).apply()
+        _preferences.update { it.copy(dyslexicFont = enabled) }
+    }
+
+    fun setLineSpacing(spacing: String) {
+        val clean = if (spacing in listOf("normal", "relaxed", "loose")) spacing else "normal"
+        prefs.edit().putString(KEY_A11Y_LINE_SPACING, clean).apply()
+        _preferences.update { it.copy(lineSpacing = clean) }
+    }
+
+    fun setReducedMotion(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_A11Y_REDUCED_MOTION, enabled).apply()
+        _preferences.update { it.copy(reducedMotion = enabled) }
+    }
+
+    fun setHighContrast(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_A11Y_HIGH_CONTRAST, enabled).apply()
+        _preferences.update { it.copy(highContrast = enabled) }
+    }
+
+    fun setColorFilter(filter: String) {
+        prefs.edit().putString(KEY_A11Y_COLOR_FILTER, filter).apply()
+        _preferences.update { it.copy(colorFilter = filter) }
+    }
+
+    fun setColorFilterIntensity(intensity: Float) {
+        val clamped = intensity.coerceIn(0.10f, 0.60f)
+        prefs.edit().putFloat(KEY_A11Y_COLOR_INTENSITY, clamped).apply()
+        _preferences.update { it.copy(colorFilterIntensity = clamped) }
+    }
+
+    fun setReadingRulerEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_A11Y_RULER_ENABLED, enabled).apply()
+        _preferences.update { it.copy(readingRulerEnabled = enabled) }
+    }
+
+    fun setReadingRulerHeightDp(heightDp: Int) {
+        val clamped = heightDp.coerceIn(40, 140)
+        prefs.edit().putInt(KEY_A11Y_RULER_HEIGHT, clamped).apply()
+        _preferences.update { it.copy(readingRulerHeightDp = clamped) }
+    }
+
+    fun setReadingRulerDim(dim: Float) {
+        val clamped = dim.coerceIn(0.15f, 0.75f)
+        prefs.edit().putFloat(KEY_A11Y_RULER_DIM, clamped).apply()
+        _preferences.update { it.copy(readingRulerDim = clamped) }
+    }
+
+    fun setTtsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_A11Y_TTS_ENABLED, enabled).apply()
+        _preferences.update { it.copy(ttsEnabled = enabled) }
+    }
+
+    fun setTtsRate(rate: Float) {
+        val clamped = rate.coerceIn(0.5f, 2.0f)
+        prefs.edit().putFloat(KEY_A11Y_TTS_RATE, clamped).apply()
+        _preferences.update { it.copy(ttsRate = clamped) }
+    }
+
+    fun setTtsPitch(pitch: Float) {
+        val clamped = pitch.coerceIn(0.5f, 1.5f)
+        prefs.edit().putFloat(KEY_A11Y_TTS_PITCH, clamped).apply()
+        _preferences.update { it.copy(ttsPitch = clamped) }
+    }
+
+    fun setExamTimeMultiplier(multiplier: Double) {
+        val clamped = multiplier.coerceIn(1.0, 2.0)
+        prefs.edit().putFloat(KEY_A11Y_EXAM_MULTIPLIER, clamped.toFloat()).apply()
+        _preferences.update { it.copy(examTimeMultiplier = clamped) }
+    }
+
+    fun resetAccessibilityToDefaults() {
+        prefs.edit()
+            .putBoolean(KEY_A11Y_DYSLEXIC_FONT, false)
+            .putInt(KEY_A11Y_TEXT_SCALE_PCT, 100)
+            .putString(KEY_FONT_SCALE, FontScaleOption.NORMAL.key)
+            .putString(KEY_A11Y_LINE_SPACING, "normal")
+            .putBoolean(KEY_A11Y_REDUCED_MOTION, false)
+            .putBoolean(KEY_A11Y_HIGH_CONTRAST, false)
+            .putString(KEY_A11Y_COLOR_FILTER, "none")
+            .putFloat(KEY_A11Y_COLOR_INTENSITY, 0.22f)
+            .putBoolean(KEY_A11Y_RULER_ENABLED, false)
+            .putInt(KEY_A11Y_RULER_HEIGHT, 64)
+            .putFloat(KEY_A11Y_RULER_DIM, 0.40f)
+            .putBoolean(KEY_A11Y_TTS_ENABLED, false)
+            .putFloat(KEY_A11Y_TTS_RATE, 1.0f)
+            .putFloat(KEY_A11Y_TTS_PITCH, 1.0f)
+            .putFloat(KEY_A11Y_EXAM_MULTIPLIER, 1.0f)
+            .apply()
+        _preferences.update {
+            it.copy(
+                fontScale = FontScaleOption.NORMAL,
+                dyslexicFont = false,
+                textScalePercent = 100,
+                lineSpacing = "normal",
+                reducedMotion = false,
+                highContrast = false,
+                colorFilter = "none",
+                colorFilterIntensity = 0.22f,
+                readingRulerEnabled = false,
+                readingRulerHeightDp = 64,
+                readingRulerDim = 0.40f,
+                ttsEnabled = false,
+                ttsRate = 1.0f,
+                ttsPitch = 1.0f,
+                examTimeMultiplier = 1.0
+            )
+        }
     }
 
     fun setCompactDensity(compact: Boolean) {
@@ -259,6 +446,20 @@ class AppPreferencesStore private constructor(context: Context) {
         private const val KEY_NOTIFY_COURSE_DEADLINES = "notify_course_deadlines"
         private const val KEY_WEEKLY_GOAL_MINUTES = "weekly_goal_minutes"
         private const val KEY_ACTIVE_STUDY_DATES = "active_study_dates"
+        private const val KEY_A11Y_DYSLEXIC_FONT = "a11y_dyslexic_font"
+        private const val KEY_A11Y_TEXT_SCALE_PCT = "a11y_text_scale_pct"
+        private const val KEY_A11Y_LINE_SPACING = "a11y_line_spacing"
+        private const val KEY_A11Y_REDUCED_MOTION = "a11y_reduced_motion"
+        private const val KEY_A11Y_HIGH_CONTRAST = "a11y_high_contrast"
+        private const val KEY_A11Y_COLOR_FILTER = "a11y_color_filter"
+        private const val KEY_A11Y_COLOR_INTENSITY = "a11y_color_intensity"
+        private const val KEY_A11Y_RULER_ENABLED = "a11y_ruler_enabled"
+        private const val KEY_A11Y_RULER_HEIGHT = "a11y_ruler_height"
+        private const val KEY_A11Y_RULER_DIM = "a11y_ruler_dim"
+        private const val KEY_A11Y_TTS_ENABLED = "a11y_tts_enabled"
+        private const val KEY_A11Y_TTS_RATE = "a11y_tts_rate"
+        private const val KEY_A11Y_TTS_PITCH = "a11y_tts_pitch"
+        private const val KEY_A11Y_EXAM_MULTIPLIER = "a11y_exam_multiplier"
 
         @Volatile
         private var instance: AppPreferencesStore? = null

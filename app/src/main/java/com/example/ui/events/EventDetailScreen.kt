@@ -51,7 +51,8 @@ fun EventDetailScreen(
     onLeaveQueue: () -> Unit,
     onAdmitWaitingUser: (String) -> Unit,
     onAdmitAllWaiting: () -> Unit,
-    onRejectWaitingUser: (String) -> Unit
+    onRejectWaitingUser: (String) -> Unit,
+    isEmbeddedTab: Boolean = true
 ) {
     val context = LocalContext.current
     val uid = userProfile?.userId.orEmpty()
@@ -99,8 +100,10 @@ fun EventDetailScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = if (isEmbeddedTab) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
         topBar = {
             TopAppBar(
+                windowInsets = if (isEmbeddedTab) WindowInsets(0, 0, 0, 0) else TopAppBarDefaults.windowInsets,
                 title = { Text("Event Details", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("event_detail_back_btn")) {
@@ -161,7 +164,7 @@ fun EventDetailScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (!event.bannerUrl.isNullOrBlank()) {
@@ -598,8 +601,35 @@ fun EventDetailScreen(
                         }
                     }
 
-                    // Pre-Event Registration Button (strictly enforces Web registration window)
-                    if (registrationWindow.supported && event.isApproved) {
+                    // Pre-Event Registration Button (attendees only; hosts see Host indicator)
+                    if (isHostUser) {
+                        Surface(
+                            color = BackpackPrimaryBlue.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("event_detail_host_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WorkspacePremium,
+                                    contentDescription = null,
+                                    tint = BackpackPrimaryBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Host · You are hosting this event",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BackpackPrimaryBlue
+                                )
+                            }
+                        }
+                    } else if (registrationWindow.supported && event.isApproved) {
                         if (registrationWindow.isOpen || isRegistered) {
                             OutlinedButton(
                                 onClick = onToggleRegister,

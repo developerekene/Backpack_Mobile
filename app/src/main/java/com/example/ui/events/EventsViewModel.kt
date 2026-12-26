@@ -181,6 +181,10 @@ class EventsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleRegistration(event: AppEvent) {
         val profile = _userProfile.value ?: return
+        if (isOrganizer(event)) {
+            _feedback.value = "You are the host of this event."
+            return
+        }
         viewModelScope.launch {
             _isSubmitting.value = true
             val result = eventsRepository.toggleRegistration(event, profile)

@@ -35,7 +35,8 @@ fun CoursesScreen(
     viewModel: CoursesViewModel,
     userProfile: UserProfile? = null,
     onStartLiveClass: (CourseItem, ScheduleEvent?) -> Unit = { _, _ -> },
-    onJoinLiveCall: (LiveCallSession) -> Unit = {}
+    onJoinLiveCall: (LiveCallSession) -> Unit = {},
+    onAddCourse: () -> Unit = {}
 ) {
     val associatedCourses by viewModel.associatedCourses.collectAsState()
     val organizations by viewModel.organizations.collectAsState()
@@ -78,9 +79,9 @@ fun CoursesScreen(
     var attendanceMode by remember { mutableStateOf("physical") }
 
     val courseTabs = if (isClassroomStudent) {
-        listOf("Overview", "Modules", "Assessments", "Discussion", "Attendance", "Timetable", "Certificate")
+        listOf("Overview", "Modules", "Assessments", "Discussion", "Attendance", "Timetable", "Certificate", "Lunch Box")
     } else {
-        listOf("Overview", "Modules", "Assessments", "Discussion", "Roll Call", "Timetable", "Certificate")
+        listOf("Overview", "Modules", "Assessments", "Discussion", "Roll Call", "Timetable", "Certificate", "Lunch Box")
     }
 
     val timetableNowMs = rememberTimetableClockMs()
@@ -118,7 +119,7 @@ fun CoursesScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (associatedCourses.isEmpty()) {
-            EmptyCoursesView(isStudent = isStudentAccount)
+            EmptyCoursesView(isStudent = isStudentAccount, onAddCourse = onAddCourse)
         } else if (selectedCourse == null || !selectedCourseAccess.hasClassroomAccess) {
             MyCoursesListView(
                 associatedCourses = associatedCourses,
@@ -132,7 +133,8 @@ fun CoursesScreen(
                 onOpenCourse = { course ->
                     activeTab = 0
                     viewModel.selectCourse(course)
-                }
+                },
+                onAddCourse = onAddCourse
             )
         } else {
             val currentCourse = selectedCourse!!
@@ -332,6 +334,13 @@ fun CoursesScreen(
                             coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                         }
                     )
+                    "Lunch Box" -> item(key = "course_lunch_box") {
+                        com.example.ui.launchbox.LunchBoxEmbeddedSection(
+                            onShowMessage = { msg ->
+                                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -347,7 +356,10 @@ fun CoursesScreen(
 }
 
 @Composable
-fun EmptyCoursesView(isStudent: Boolean = true) {
+fun EmptyCoursesView(
+    isStudent: Boolean = true,
+    onAddCourse: () -> Unit = {}
+) {
     val context = LocalContext.current
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
@@ -359,7 +371,7 @@ fun EmptyCoursesView(isStudent: Boolean = true) {
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = if (isStudent) "No Enrolled Courses Yet" else "No Assigned Courses",
+                text = if (isStudent) "No Enrolled Courses Yet" else "No Courses Yet",
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp
             )
@@ -368,22 +380,38 @@ fun EmptyCoursesView(isStudent: Boolean = true) {
                 text = if (isStudent) {
                     "Enroll in courses on the Backpack Web Portal. Approved courses will appear here automatically."
                 } else {
-                    "Author and publish courses on the Backpack Web Portal. Assigned courses appear here."
+                    "Create and publish your first course right here on mobile, or view courses assigned by your organization."
                 },
                 textAlign = TextAlign.Center,
                 fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(16.dp))
-            OutlinedButton(
-                onClick = {
-                    com.example.util.WebPortalLauncher.openUrlInBrowser(context, "https://backpack-edu.com")
-                },
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Open Backpack Web Portal")
+            if (!isStudent) {
+                Button(
+                    onClick = onAddCourse,
+                    colors = ButtonDefaults.buttonColors(containerColor = BackpackPrimaryBlue),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("empty_courses_add_course_btn")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Course", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        com.example.util.WebPortalLauncher.openUrlInBrowser(context, "https://backpack-edu.com")
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open Backpack Web Portal")
+                }
             }
         }
     }

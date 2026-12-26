@@ -1,18 +1,37 @@
 package com.example.ui.live
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.AppEvent
 import com.example.data.model.LiveCallSession
+import com.example.data.repository.BreakoutCallerPayload
+import com.example.data.repository.BreakoutParticipantPayload
+import com.example.data.repository.CallInCandidate
 import com.example.data.repository.EventsRepository
+import com.example.data.repository.LiveCallInClient
+import com.example.data.repository.LiveCallInRecord
 import com.example.data.repository.LiveKitTokenClient
+import com.example.util.LiveCallForegroundService
+import com.example.util.LiveCallServiceBridge
 import com.example.util.ScreenShareForegroundService
+import com.twilio.audioswitch.AudioDevice
+import io.livekit.android.AudioOptions
 import io.livekit.android.LiveKit
+import io.livekit.android.LiveKitOverrides
+import io.livekit.android.RoomOptions
+import io.livekit.android.audio.AudioSwitchHandler
+import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
@@ -24,8 +43,10 @@ import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoTrack
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
+import io.livekit.android.util.LoggingLevel
 import livekit.org.webrtc.Logging as WebRtcLogging
 import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
@@ -55,9 +76,14 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
 
     private val firestore by lazy { Firebase.firestore }
     private var cloudChatListener: ListenerRegistration? = null
+    private var cloudRoomStatusListener: ListenerRegistration? = null
+    private var cloudTranscriptListener: ListenerRegistration? = null
     private var activeCloudChatRoomKey: String = ""
+    private var activeCloudStatusRoomKey: String = ""
     private var initialCloudChatHydrated: Boolean = false
     private var lastRoomMetadataTouchMs: Long = 0L
+    private var autoMovedBreakoutRound: Int = 0
+    private var lateJoinCheckedBreakoutRound: Int = 0
 
     private var room: Room? = null
     private var roomEventsJob: Job? = null
@@ -70,6 +96,33 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
     private var isChatOpen: Boolean = false
     private var lastAudioPermGranted: Boolean = false
     private var lastCameraPermGranted: Boolean = false
+    private var audioSwitchHandler: AudioSwitchHandler? = null
+    private var autoReconnectJob: Job? = null
+    private var isUserInitiatedLeave: Boolean = false
+    private var isScreenStateReceiverRegistered: Boolean = false
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (isUserInitiatedLeave || _session.value == null) return
+            when (action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    // Re-assert camera+microphone FGS & WakeLock and ensure OEM HALs didn't pause capture
+                    syncOngoingCallService(resetTimer = false)
+                    viewModelScope.launch {
+                        delay(350L)
+                        ensureActiveMediaTracksHealthy(restartCameraIfNeeded = true)
+                    }
+                }
+                Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_USER_PRESENT -> {
+                    viewModelScope.launch {
+                        delay(250L)
+                        ensureActiveMediaTracksHealthy(restartCameraIfNeeded = true)
+                    }
+                }
+            }
+        }
+    }
 
     private val remoteDisplayNames = mutableMapOf<String, String>()
     private val remoteRoleLabels = mutableMapOf<String, String>()
@@ -174,6 +227,140 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
     private val _isSwitchingBreakout = MutableStateFlow(false)
     val isSwitchingBreakout: StateFlow<Boolean> = _isSwitchingBreakout
 
+    private val _isBreakoutActionBusy = MutableStateFlow(false)
+    val isBreakoutActionBusy: StateFlow<Boolean> = _isBreakoutActionBusy
+
+    private val _breakoutError = MutableStateFlow<String?>(null)
+    val breakoutError: StateFlow<String?> = _breakoutError
+
+    private val _canManageBreakouts = MutableStateFlow(false)
+    val canManageBreakouts: StateFlow<Boolean> = _canManageBreakouts
+
+    // Web v0.3.0 parity: Live Call-In state for hosts & moderators
+    private val _roomCallIns = MutableStateFlow<List<LiveCallInRecord>>(emptyList())
+    val roomCallIns: StateFlow<List<LiveCallInRecord>> = _roomCallIns
+
+    private val _busyCallInUserIds = MutableStateFlow<Set<String>>(emptySet())
+    val busyCallInUserIds: StateFlow<Set<String>> = _busyCallInUserIds
+
+    private val _callInError = MutableStateFlow<String?>(null)
+    val callInError: StateFlow<String?> = _callInError
+
+    fun clearBreakoutError() {
+        _breakoutError.value = null
+    }
+
+    fun clearCallInError() {
+        _callInError.value = null
+    }
+
+    fun refreshRoomCallIns() {
+        val currentSession = _session.value ?: return
+        viewModelScope.launch {
+            val list = LiveCallInClient.fetchRoomCallIns(
+                roomName = currentSession.roomName,
+                courseId = currentSession.courseId,
+                eventId = currentSession.eventId
+            )
+            _roomCallIns.value = list
+        }
+    }
+
+    fun initiateCallIn(
+        candidate: CallInCandidate,
+        note: String,
+        activeEvent: AppEvent? = null,
+        onPreAdmitWaiting: ((AppEvent, String) -> Unit)? = null
+    ) {
+        val currentSession = _session.value ?: return
+        if (!_canModerateCall.value) {
+            _callInError.value = "Only hosts or moderators can call users into this session."
+            return
+        }
+        val targetId = candidate.id.trim()
+        if (targetId.isBlank() || targetId in _busyCallInUserIds.value) return
+
+        viewModelScope.launch {
+            _callInError.value = null
+            _busyCallInUserIds.value = _busyCallInUserIds.value + targetId
+            try {
+                // Pre-admit user in event waiting room if applicable so they join straight in
+                if (activeEvent != null && onPreAdmitWaiting != null) {
+                    runCatching { onPreAdmitWaiting(activeEvent, targetId) }
+                }
+
+                val isEventCall = !currentSession.eventId.isNullOrBlank() ||
+                    currentSession.roomName.startsWith("evt-", ignoreCase = true)
+                val result = LiveCallInClient.initiateLiveCallIn(
+                    roomName = currentSession.roomName,
+                    sessionTitle = currentSession.title.ifBlank { "Live Session" },
+                    isEventCall = isEventCall,
+                    targetUserId = targetId,
+                    targetName = candidate.name,
+                    targetEmail = candidate.email.ifBlank { null },
+                    targetRole = candidate.role.ifBlank { null },
+                    callerId = currentSession.userId,
+                    callerName = resolveLocalDisplayName(),
+                    callerRole = currentSession.userRole,
+                    isHost = currentSession.isHost,
+                    isModerator = _isLocalModerator.value,
+                    courseId = currentSession.courseId,
+                    eventId = currentSession.eventId,
+                    note = note.trim().take(160).ifBlank { null }
+                )
+
+                result.onSuccess { (record, list) ->
+                    _roomCallIns.value = if (list.isNotEmpty()) {
+                        list
+                    } else {
+                        listOf(record) + _roomCallIns.value.filterNot { it.id == record.id }
+                    }
+                    showTemporaryBanner("Calling ${candidate.name} into the session...")
+                }.onFailure { err ->
+                    _callInError.value = err.message ?: "Could not call ${candidate.name} into the session."
+                }
+            } finally {
+                _busyCallInUserIds.value = _busyCallInUserIds.value - targetId
+            }
+        }
+    }
+
+    fun cancelCallIn(record: LiveCallInRecord) {
+        val currentSession = _session.value ?: return
+        val targetId = record.targetUserId
+        if (targetId in _busyCallInUserIds.value) return
+
+        viewModelScope.launch {
+            _callInError.value = null
+            _busyCallInUserIds.value = _busyCallInUserIds.value + targetId
+            try {
+                val res = LiveCallInClient.respondToLiveCallIn(
+                    callInId = record.id,
+                    roomName = currentSession.roomName,
+                    status = "cancelled",
+                    courseId = currentSession.courseId,
+                    eventId = currentSession.eventId,
+                    isHost = currentSession.isHost,
+                    isModerator = _isLocalModerator.value,
+                    senderId = currentSession.userId
+                )
+                res.onSuccess { list ->
+                    _roomCallIns.value = if (list.isNotEmpty()) {
+                        list
+                    } else {
+                        _roomCallIns.value.map {
+                            if (it.id == record.id) it.copy(status = "cancelled", respondedAt = System.currentTimeMillis()) else it
+                        }
+                    }
+                }.onFailure { err ->
+                    _callInError.value = err.message ?: "Failed to cancel call-in."
+                }
+            } finally {
+                _busyCallInUserIds.value = _busyCallInUserIds.value - targetId
+            }
+        }
+    }
+
     fun currentRoom(): Room? = room
 
     fun setChatOpen(open: Boolean) {
@@ -236,6 +423,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     _isCameraEnabled.value = false
                 }
                 applyAudioOnlySubscriptions(lkRoom, next)
+                syncOngoingCallService(resetTimer = false)
                 refreshParticipants()
             }
             showTemporaryBanner(
@@ -284,6 +472,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         if (currentSession == null) {
             _isLocalModerator.value = false
             _canModerateCall.value = false
+            _canManageBreakouts.value = false
             _canShareScreen.value = false
             return
         }
@@ -292,6 +481,18 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         val isMod = _moderators.value.any { matchesModerator(it, myLkId, currentSession.userId, myName) }
         _isLocalModerator.value = isMod
         _canModerateCall.value = currentSession.isHost || isMod
+
+        val myKeys = getLocalBreakoutCandidateKeys()
+        val isBreakoutMgr = _breakoutSession.value?.managers.orEmpty().any { mgr ->
+            val mgrKeys = buildBreakoutCandidateKeys(
+                participantKey = mgr.participantKey,
+                email = mgr.email,
+                userId = mgr.userId,
+                identity = mgr.identity
+            )
+            myKeys.any { it in mgrKeys }
+        }
+        _canManageBreakouts.value = _canModerateCall.value || isBreakoutMgr
 
         val isSpeaker = currentSession.userRole == "guest_speaker" || currentSession.userRole == "speaker"
         val authSet = _authorizedScreenSharers.value
@@ -317,12 +518,13 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         joinWithCamOn: Boolean = true
     ) {
         if (_session.value?.roomName == session.roomName &&
-            _activeBreakoutRoom.value == null &&
-            _uiState.value is LiveCallUiState.Connected
+            (_uiState.value is LiveCallUiState.Connected || _uiState.value is LiveCallUiState.Connecting)
         ) {
             return
         }
         cleanupRoomInternal()
+        isUserInitiatedLeave = false
+        registerScreenStateReceiver()
         lastAudioPermGranted = hasAudioPermission
         lastCameraPermGranted = hasCameraPermission
         _session.value = session
@@ -339,6 +541,13 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         _uiState.value = LiveCallUiState.Connecting("Connecting to ${session.title}...")
         _elapsedSeconds.value = 0L
         _statusBanner.value = null
+        // Start camera+microphone+mediaPlayback foreground service immediately while Activity is in
+        // the foreground so Android 14+ grants screen-off / background camera & microphone rights.
+        syncOngoingCallService(
+            resetTimer = true,
+            micEnabledOverride = hasAudioPermission && joinWithMicOn,
+            camEnabledOverride = hasCameraPermission && joinWithCamOn
+        )
         _chatMessages.value = listOf(
             CallChatMessage(
                 id = "sys_welcome_${System.currentTimeMillis()}",
@@ -379,6 +588,9 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
             )
 
             val tokenData = tokenResult.getOrElse { err ->
+                unregisterScreenStateReceiver()
+                LiveCallForegroundService.stop(appContext)
+                LiveCallServiceBridge.clear()
                 _uiState.value = LiveCallUiState.Error(err.message ?: "Unable to join live event.")
                 return@launch
             }
@@ -407,10 +619,31 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         joinWithMicOn: Boolean,
         joinWithCamOn: Boolean,
         resetTimer: Boolean
-    ) {
-        try {
+    ): Boolean {
+        return try {
+            LiveKit.loggingLevel = LoggingLevel.OFF
             LiveKit.enableWebRTCLogging = false
-            val lkRoom = LiveKit.create(appContext)
+            val handler = AudioSwitchHandler(appContext).apply {
+                audioMode = AudioManager.MODE_IN_COMMUNICATION
+                manageAudioFocus = true
+                focusMode = AudioManager.AUDIOFOCUS_GAIN
+                audioAttributeUsageType = AudioAttributes.USAGE_VOICE_COMMUNICATION
+                audioAttributeContentType = AudioAttributes.CONTENT_TYPE_SPEECH
+            }
+            audioSwitchHandler = handler
+
+            val lkRoom = LiveKit.create(
+                appContext = appContext,
+                options = RoomOptions(
+                    adaptiveStream = false,
+                    dynacast = true
+                ),
+                overrides = LiveKitOverrides(
+                    audioOptions = AudioOptions(
+                        audioHandler = handler
+                    )
+                )
+            )
             runCatching {
                 WebRtcLogging.enableLogToDebugOutput(WebRtcLogging.Severity.LS_NONE)
             }
@@ -421,6 +654,9 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                 _activeBreakoutRoom.value?.let { "Joining ${it.name}..." } ?: "Joining live session..."
             )
             lkRoom.connect(url = wsUrl, token = token)
+            runCatching {
+                WebRtcLogging.enableLogToDebugOutput(WebRtcLogging.Severity.LS_NONE)
+            }
 
             applySpeakerRouting(_isSpeakerOn.value)
 
@@ -445,6 +681,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
             parseRoomMetadata(lkRoom.metadata)
             _localConnectionQuality.value = mapConnectionQuality(lkRoom.localParticipant.connectionQuality)
             _uiState.value = LiveCallUiState.Connected
+            syncOngoingCallService(resetTimer = resetTimer)
             syncLocalLiveKitProfileAndHand(lkRoom, session, _isHandRaised.value)
             broadcastLocalProfile(lkRoom, session)
             requestRemoteProfiles(lkRoom)
@@ -453,16 +690,377 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                 rawRoomName = _activeBreakoutRoom.value?.livekitRoomName?.ifBlank { null } ?: session.roomName,
                 courseId = session.courseId
             )
+            startCloudRoomStatusSync(
+                mainRoomName = session.roomName,
+                courseId = session.courseId
+            )
             refreshParticipants()
             if (resetTimer) {
                 startDurationTimer()
             }
+            true
         } catch (e: Exception) {
             Log.e("LiveCallViewModel", "Live event connection failed", e)
             disconnectRoomOnly()
-            val safeMsg = (e.message ?: "Failed to connect to live session.")
-                .replace(Regex("livekit", RegexOption.IGNORE_CASE), "live session")
-            _uiState.value = LiveCallUiState.Error(safeMsg)
+            if (autoReconnectJob?.isActive != true) {
+                unregisterScreenStateReceiver()
+                restoreNormalAudioMode()
+                LiveCallForegroundService.stop(appContext)
+                LiveCallServiceBridge.clear()
+                val safeMsg = (e.message ?: "Failed to connect to live session.")
+                    .replace(Regex("livekit", RegexOption.IGNORE_CASE), "live session")
+                _uiState.value = LiveCallUiState.Error(safeMsg)
+            }
+            false
+        }
+    }
+
+    private fun resolveLocalEmail(): String? =
+        runCatching { Firebase.auth.currentUser?.email?.trim()?.lowercase()?.ifBlank { null } }.getOrNull()
+
+    private fun stripIdentityForBreakout(identity: String?): String {
+        if (identity.isNullOrBlank()) return ""
+        return identity
+            .replace(Regex("^\\[Speaker]\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+-\\s+[a-z0-9]{4,12}$", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .lowercase(Locale.US)
+    }
+
+    fun computeBreakoutParticipantKey(
+        participantKey: String? = null,
+        email: String? = null,
+        userId: String? = null,
+        identity: String? = null
+    ): String {
+        if (!participantKey.isNullOrBlank()) return participantKey.trim().lowercase(Locale.US).take(160)
+        val normEmail = email?.trim()?.lowercase(Locale.US)
+        if (!normEmail.isNullOrBlank() && normEmail.contains("@")) return "email:$normEmail"
+        val normUid = userId?.trim()?.lowercase(Locale.US)
+        if (!normUid.isNullOrBlank()) return "uid:${normUid.take(120)}"
+        val stripped = stripIdentityForBreakout(identity)
+        if (stripped.isNotBlank()) return "id:${stripped.take(120)}"
+        return "id:${identity?.trim()?.lowercase(Locale.US)?.take(120).orEmpty().ifBlank { "guest" }}"
+    }
+
+    private fun buildBreakoutCandidateKeys(
+        participantKey: String? = null,
+        email: String? = null,
+        userId: String? = null,
+        identity: String? = null
+    ): List<String> {
+        val stripped = stripIdentityForBreakout(identity)
+        return listOfNotNull(
+            participantKey?.trim()?.lowercase(Locale.US)?.ifBlank { null },
+            email?.trim()?.lowercase(Locale.US)?.takeIf { it.contains("@") }?.let { "email:$it" },
+            userId?.trim()?.lowercase(Locale.US)?.ifBlank { null }?.let { "uid:$it" },
+            userId?.trim()?.ifBlank { null },
+            stripped.ifBlank { null }?.let { "id:$it" },
+            identity?.trim()?.lowercase(Locale.US)?.ifBlank { null },
+            identity?.trim()?.ifBlank { null }
+        ).distinct()
+    }
+
+    private fun getLocalBreakoutCandidateKeys(): List<String> {
+        val currentSession = _session.value
+        val myLkId = room?.localParticipant?.identity?.value ?: localIdentity
+        val myEmail = resolveLocalEmail()
+        val myKey = computeBreakoutParticipantKey(
+            email = myEmail,
+            userId = currentSession?.userId,
+            identity = myLkId
+        )
+        return buildBreakoutCandidateKeys(
+            participantKey = myKey,
+            email = myEmail,
+            userId = currentSession?.userId,
+            identity = myLkId
+        )
+    }
+
+    private fun buildBreakoutCallerPayload(session: LiveCallSession): BreakoutCallerPayload {
+        val myLkId = room?.localParticipant?.identity?.value ?: localIdentity
+        val myEmail = resolveLocalEmail()
+        val myName = resolveLocalDisplayName()
+        val myKey = computeBreakoutParticipantKey(
+            email = myEmail,
+            userId = session.userId,
+            identity = myLkId
+        )
+        return BreakoutCallerPayload(
+            room = session.roomName,
+            courseId = session.courseId,
+            eventId = session.eventId,
+            role = session.userRole,
+            isHost = session.isHost,
+            isGuestSpeaker = session.userRole == "guest_speaker" || session.userRole == "speaker",
+            identity = myLkId,
+            userId = session.userId,
+            email = myEmail,
+            displayName = myName,
+            participantKey = myKey
+        )
+    }
+
+    private fun buildBreakoutParticipantsList(): List<BreakoutParticipantPayload> {
+        val lkRoom = room
+        return _participants.value.map { p ->
+            val remoteObj = if (!p.isLocal) {
+                lkRoom?.remoteParticipants?.values?.firstOrNull { it.identity?.value == p.identity }
+            } else null
+            val metaUid = if (p.isLocal) _session.value?.userId else extractMetaField(remoteObj?.metadata, "userId", "rawUserId")
+            val metaEmail = if (p.isLocal) resolveLocalEmail() else extractMetaField(remoteObj?.metadata, "email")
+            val key = computeBreakoutParticipantKey(
+                email = metaEmail,
+                userId = metaUid,
+                identity = p.identity
+            )
+            BreakoutParticipantPayload(
+                participantKey = key,
+                identity = p.identity,
+                userId = metaUid?.ifBlank { null },
+                email = metaEmail?.ifBlank { null },
+                displayName = p.name,
+                isHost = p.isHost,
+                isModerator = p.isModerator
+            )
+        }
+    }
+
+    private fun broadcastBreakoutSignalToRoom(
+        kind: String,
+        payloadKey: String,
+        payloadJson: JSONObject,
+        cloudStateJson: JSONObject? = null,
+        cloudBroadcastJson: JSONObject? = null
+    ) {
+        val lkRoom = room
+        val currentSession = _session.value
+        viewModelScope.launch {
+            if (lkRoom != null) {
+                runCatching {
+                    val packet = JSONObject().apply {
+                        put("kind", kind)
+                        put(payloadKey, payloadJson)
+                    }.toString().toByteArray(Charsets.UTF_8)
+                    lkRoom.localParticipant.publishData(packet, DataPublishReliability.RELIABLE)
+                }
+            }
+            if (currentSession != null) {
+                val patch = hashMapOf<String, Any?>()
+                if (cloudStateJson != null) {
+                    patch["breakoutStateJson"] = cloudStateJson.toString()
+                }
+                if (cloudBroadcastJson != null) {
+                    patch["breakoutBroadcastJson"] = cloudBroadcastJson.toString()
+                }
+                if (patch.isNotEmpty()) {
+                    publishCloudRoomState(currentSession.roomName, currentSession.courseId, currentSession.eventId, patch)
+                }
+            }
+        }
+    }
+
+    fun startBreakoutRooms(
+        roomCount: Int,
+        mode: String,
+        autoMove: Boolean,
+        durationMinutes: Int?,
+        roomNames: Map<String, String> = emptyMap(),
+        manualAssignments: Map<String, String> = emptyMap(),
+        onStarted: () -> Unit = {}
+    ) {
+        val currentSession = _session.value ?: return
+        if (!_canManageBreakouts.value) {
+            _breakoutError.value = "Only the host, moderators, or breakout managers can start breakout rooms."
+            return
+        }
+        if (_isBreakoutActionBusy.value) return
+        viewModelScope.launch {
+            _isBreakoutActionBusy.value = true
+            _breakoutError.value = null
+            try {
+                val caller = buildBreakoutCallerPayload(currentSession)
+                val res = LiveKitTokenClient.startBreakoutRound(
+                    caller = caller,
+                    roomCount = roomCount.coerceIn(1, 20),
+                    mode = mode,
+                    autoMove = autoMove,
+                    durationMinutes = durationMinutes,
+                    roomNames = roomNames,
+                    manualAssignments = manualAssignments,
+                    participants = buildBreakoutParticipantsList()
+                )
+                res.onSuccess { breakoutJson ->
+                    parseBreakoutStateJson(breakoutJson)
+                    broadcastBreakoutSignalToRoom(
+                        kind = "bp-breakout-state",
+                        payloadKey = "breakout",
+                        payloadJson = breakoutJson,
+                        cloudStateJson = breakoutJson
+                    )
+                    showTemporaryBanner("Started $roomCount breakout rooms.")
+                    onStarted()
+                }.onFailure { err ->
+                    _breakoutError.value = err.message ?: "Could not start breakout rooms."
+                }
+            } finally {
+                _isBreakoutActionBusy.value = false
+            }
+        }
+    }
+
+    fun closeBreakoutRooms() {
+        val currentSession = _session.value ?: return
+        if (!_canManageBreakouts.value || _isBreakoutActionBusy.value) return
+        viewModelScope.launch {
+            _isBreakoutActionBusy.value = true
+            _breakoutError.value = null
+            try {
+                val caller = buildBreakoutCallerPayload(currentSession)
+                val res = LiveKitTokenClient.closeBreakoutRooms(caller)
+                res.onSuccess { breakoutJson ->
+                    parseBreakoutStateJson(breakoutJson)
+                    broadcastBreakoutSignalToRoom(
+                        kind = "bp-breakout-state",
+                        payloadKey = "breakout",
+                        payloadJson = breakoutJson,
+                        cloudStateJson = breakoutJson
+                    )
+                    showTemporaryBanner("Closing all breakout rooms...")
+                }.onFailure { err ->
+                    _breakoutError.value = err.message ?: "Could not close breakout rooms."
+                }
+            } finally {
+                _isBreakoutActionBusy.value = false
+            }
+        }
+    }
+
+    fun sendBreakoutBroadcast(message: String) {
+        val clean = message.trim()
+        val currentSession = _session.value ?: return
+        if (clean.isBlank() || !_canManageBreakouts.value || _isBreakoutActionBusy.value) return
+        viewModelScope.launch {
+            _isBreakoutActionBusy.value = true
+            _breakoutError.value = null
+            try {
+                val caller = buildBreakoutCallerPayload(currentSession)
+                val res = LiveKitTokenClient.sendBreakoutBroadcast(caller, clean)
+                res.onSuccess { breakoutJson ->
+                    parseBreakoutStateJson(breakoutJson)
+                    val bcJson = breakoutJson.optJSONObject("activeBroadcast") ?: JSONObject().apply {
+                        put("id", "bc_${System.currentTimeMillis()}")
+                        put("message", clean)
+                        put("senderName", caller.displayName)
+                        put("sentAt", System.currentTimeMillis())
+                        put("expiresAt", System.currentTimeMillis() + 18_000L)
+                    }
+                    broadcastBreakoutSignalToRoom(
+                        kind = "bp-breakout-broadcast",
+                        payloadKey = "broadcast",
+                        payloadJson = bcJson,
+                        cloudStateJson = breakoutJson,
+                        cloudBroadcastJson = bcJson
+                    )
+                    showTemporaryBanner("Broadcast sent to all breakout rooms.")
+                }.onFailure { err ->
+                    _breakoutError.value = err.message ?: "Could not send broadcast."
+                }
+            } finally {
+                _isBreakoutActionBusy.value = false
+            }
+        }
+    }
+
+    fun assignParticipantToBreakout(participant: CallParticipantUi, targetRoomId: String) {
+        val currentSession = _session.value ?: return
+        if (!_canManageBreakouts.value || _isBreakoutActionBusy.value || targetRoomId.isBlank()) return
+        viewModelScope.launch {
+            _isBreakoutActionBusy.value = true
+            _breakoutError.value = null
+            try {
+                val caller = buildBreakoutCallerPayload(currentSession)
+                val remoteObj = room?.remoteParticipants?.values?.firstOrNull { it.identity?.value == participant.identity }
+                val metaUid = extractMetaField(remoteObj?.metadata, "userId", "rawUserId")
+                val metaEmail = extractMetaField(remoteObj?.metadata, "email")
+                val targetKey = computeBreakoutParticipantKey(
+                    email = metaEmail,
+                    userId = metaUid,
+                    identity = participant.identity
+                )
+                val res = LiveKitTokenClient.assignBreakoutParticipant(
+                    caller = caller,
+                    targetParticipantKey = targetKey,
+                    targetIdentity = participant.identity,
+                    targetUserId = metaUid,
+                    targetEmail = metaEmail,
+                    targetDisplayName = participant.name,
+                    targetRoomId = targetRoomId
+                )
+                res.onSuccess { breakoutJson ->
+                    parseBreakoutStateJson(breakoutJson)
+                    broadcastBreakoutSignalToRoom(
+                        kind = "bp-breakout-state",
+                        payloadKey = "breakout",
+                        payloadJson = breakoutJson,
+                        cloudStateJson = breakoutJson
+                    )
+                    val targetRoomName = _breakoutSession.value?.rooms?.firstOrNull { it.id == targetRoomId }?.name ?: "breakout room"
+                    showTemporaryBanner("Assigned ${participant.name} to $targetRoomName.")
+                }.onFailure { err ->
+                    _breakoutError.value = err.message ?: "Could not assign participant."
+                }
+            } finally {
+                _isBreakoutActionBusy.value = false
+            }
+        }
+    }
+
+    fun toggleBreakoutManager(participant: CallParticipantUi, grant: Boolean) {
+        val currentSession = _session.value ?: return
+        if (!_canModerateCall.value || _isBreakoutActionBusy.value) return
+        viewModelScope.launch {
+            _isBreakoutActionBusy.value = true
+            _breakoutError.value = null
+            try {
+                val caller = buildBreakoutCallerPayload(currentSession)
+                val remoteObj = room?.remoteParticipants?.values?.firstOrNull { it.identity?.value == participant.identity }
+                val metaUid = extractMetaField(remoteObj?.metadata, "userId", "rawUserId")
+                val metaEmail = extractMetaField(remoteObj?.metadata, "email")
+                val targetKey = computeBreakoutParticipantKey(
+                    email = metaEmail,
+                    userId = metaUid,
+                    identity = participant.identity
+                )
+                val res = LiveKitTokenClient.updateBreakoutManager(
+                    caller = caller,
+                    action = if (grant) "grant" else "revoke",
+                    persistence = "persistent",
+                    targetParticipantKey = targetKey,
+                    targetIdentity = participant.identity,
+                    targetUserId = metaUid,
+                    targetEmail = metaEmail,
+                    targetDisplayName = participant.name
+                )
+                res.onSuccess { breakoutJson ->
+                    parseBreakoutStateJson(breakoutJson)
+                    broadcastBreakoutSignalToRoom(
+                        kind = "bp-breakout-state",
+                        payloadKey = "breakout",
+                        payloadJson = breakoutJson,
+                        cloudStateJson = breakoutJson
+                    )
+                    showTemporaryBanner(
+                        if (grant) "${participant.name} can now manage breakout rooms."
+                        else "Removed breakout manager access from ${participant.name}."
+                    )
+                }.onFailure { err ->
+                    _breakoutError.value = err.message ?: "Could not update breakout manager."
+                }
+            } finally {
+                _isBreakoutActionBusy.value = false
+            }
         }
     }
 
@@ -485,8 +1083,15 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         if (_isSwitchingBreakout.value) return
         val wasMicOn = _isMicEnabled.value
         val wasCamOn = _isCameraEnabled.value
+        val myEmail = resolveLocalEmail()
+        val myKey = computeBreakoutParticipantKey(
+            email = myEmail,
+            userId = currentSession.userId,
+            identity = localIdentity
+        )
         viewModelScope.launch {
             _isSwitchingBreakout.value = true
+            _breakoutError.value = null
             try {
                 val res = LiveKitTokenClient.requestBreakoutRoomToken(
                     mainRoomName = currentSession.roomName,
@@ -497,10 +1102,14 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     role = currentSession.userRole,
                     isHost = currentSession.isHost,
                     courseId = currentSession.courseId,
-                    eventId = currentSession.eventId
+                    eventId = currentSession.eventId,
+                    email = myEmail,
+                    participantKey = myKey
                 )
                 val tokenData = res.getOrElse { err ->
-                    showTemporaryBanner(err.message ?: "Could not join ${targetRoom.name}")
+                    val msg = err.message ?: "Could not join ${targetRoom.name}"
+                    _breakoutError.value = msg
+                    showTemporaryBanner(msg)
                     return@launch
                 }
                 if (_isScreenSharing.value) {
@@ -531,6 +1140,12 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         if (_activeBreakoutRoom.value == null || _isSwitchingBreakout.value) return
         val wasMicOn = _isMicEnabled.value
         val wasCamOn = _isCameraEnabled.value
+        val myEmail = resolveLocalEmail()
+        val myKey = computeBreakoutParticipantKey(
+            email = myEmail,
+            userId = currentSession.userId,
+            identity = localIdentity
+        )
         viewModelScope.launch {
             _isSwitchingBreakout.value = true
             try {
@@ -542,7 +1157,9 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     role = currentSession.userRole,
                     isHost = currentSession.isHost,
                     courseId = currentSession.courseId,
-                    eventId = currentSession.eventId
+                    eventId = currentSession.eventId,
+                    email = myEmail,
+                    participantKey = myKey
                 )
                 val tokenResult = LiveKitTokenClient.fetchToken(
                     roomName = currentSession.roomName,
@@ -590,8 +1207,22 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                     is RoomEvent.Disconnected -> {
                         ScreenShareForegroundService.stop(appContext)
                         _isScreenSharing.value = false
-                        if (!_isSwitchingBreakout.value && _uiState.value is LiveCallUiState.Connected) {
+                        val terminalReason = event.reason in setOf(
+                            DisconnectReason.CLIENT_INITIATED,
+                            DisconnectReason.ROOM_DELETED,
+                            DisconnectReason.PARTICIPANT_REMOVED,
+                            DisconnectReason.ROOM_CLOSED,
+                            DisconnectReason.DUPLICATE_IDENTITY
+                        )
+                        if (isUserInitiatedLeave || _isSwitchingBreakout.value) {
+                            // Handled by leaveCall / breakout switch
+                        } else if (terminalReason) {
+                            cleanupRoomInternal()
                             _uiState.value = LiveCallUiState.Ended
+                        } else if (_session.value != null && _uiState.value is LiveCallUiState.Connected) {
+                            // Never drop the user on transient screen-off / Doze / network hiccups:
+                            // seamlessly reconnect in the background while keeping mic & camera state.
+                            attemptAutoReconnect()
                         }
                     }
                     is RoomEvent.Reconnecting -> {
@@ -608,6 +1239,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                         if (_isAudioOnlyMode.value) {
                             applyAudioOnlySubscriptions(lkRoom, true)
                         }
+                        ensureActiveMediaTracksHealthy(restartCameraIfNeeded = true)
                         refreshParticipants()
                     }
                     is RoomEvent.RoomMetadataChanged -> {
@@ -739,6 +1371,11 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         val mainRoom = json.optString("mainRoom").ifBlank { _session.value?.roomName.orEmpty() }
         val roundNumber = json.optInt("roundNumber", 0)
         val mode = json.optString("mode", "auto_shuffle")
+        val autoMove = json.optBoolean("autoMove", true)
+        val durationMinutes = if (json.has("durationMinutes") && !json.isNull("durationMinutes")) {
+            json.optInt("durationMinutes", 0).takeIf { it > 0 }
+        } else null
+
         val roomsArr = json.optJSONArray("rooms") ?: JSONArray()
         val roomsList = mutableListOf<BreakoutRoomUi>()
         for (i in 0 until roomsArr.length()) {
@@ -760,13 +1397,57 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        val assignments = json.optJSONObject("assignments")
-        val myUid = _session.value?.userId.orEmpty()
-        val myLkId = room?.localParticipant?.identity?.value ?: localIdentity
-        val assignedRoomId = assignments?.let { map ->
-            listOf(myUid, myLkId, localIdentity)
-                .filter { it.isNotBlank() }
-                .firstNotNullOfOrNull { key -> map.optString(key).trim().ifBlank { null } }
+        fun parseStringMap(obj: JSONObject?): Map<String, String> {
+            if (obj == null) return emptyMap()
+            val out = mutableMapOf<String, String>()
+            val it = obj.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val v = obj.optString(k).trim()
+                if (k.isNotBlank() && v.isNotBlank()) out[k] = v
+            }
+            return out
+        }
+
+        val assignmentsMap = parseStringMap(json.optJSONObject("assignments"))
+        val lockedAssignmentsMap = parseStringMap(json.optJSONObject("lockedAssignments"))
+        val myKeys = getLocalBreakoutCandidateKeys()
+
+        val assignedRoomId = myKeys.firstNotNullOfOrNull { lockedAssignmentsMap[it] }
+            ?: myKeys.firstNotNullOfOrNull { assignmentsMap[it] }
+
+        val visitedSet = mutableSetOf<String>()
+        val visitedObj = json.optJSONObject("visitedRoomsByUser")
+        if (visitedObj != null) {
+            for (k in myKeys) {
+                val arr = visitedObj.optJSONArray(k) ?: continue
+                for (i in 0 until arr.length()) {
+                    val rid = arr.optString(i).trim()
+                    if (rid.isNotBlank()) visitedSet.add(rid)
+                }
+            }
+        }
+
+        val managersList = mutableListOf<BreakoutManagerUi>()
+        val mgrsArr = json.optJSONArray("managers") ?: JSONArray()
+        for (i in 0 until mgrsArr.length()) {
+            val m = mgrsArr.optJSONObject(i) ?: continue
+            val pk = m.optString("participantKey").trim()
+            val identity = m.optString("identity").trim()
+            val name = m.optString("displayName").trim().ifBlank { cleanIdentityToName(identity).ifBlank { "Manager" } }
+            if (pk.isNotBlank() || identity.isNotBlank()) {
+                managersList.add(
+                    BreakoutManagerUi(
+                        participantKey = pk.ifBlank { identity },
+                        identity = identity,
+                        userId = m.optString("userId").trim().ifBlank { null },
+                        email = m.optString("email").trim().ifBlank { null },
+                        displayName = name,
+                        persistence = m.optString("persistence", "persistent"),
+                        assignedRound = m.optInt("assignedRound", 0)
+                    )
+                )
+            }
         }
 
         val roundEndsAt = if (json.has("roundEndsAt") && !json.isNull("roundEndsAt")) {
@@ -782,12 +1463,19 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
             status = status,
             roundNumber = roundNumber,
             mode = mode,
+            autoMove = autoMove,
+            durationMinutes = durationMinutes,
             rooms = roomsList,
+            assignments = assignmentsMap,
+            lockedAssignments = lockedAssignmentsMap,
+            visitedRoomIdsForMe = visitedSet,
+            managers = managersList,
             assignedRoomIdForMe = assignedRoomId,
             roundEndsAt = roundEndsAt,
             closingEndsAt = closingEndsAt
         )
         _breakoutSession.value = parsed
+        recomputePermissions()
 
         json.optJSONObject("activeBroadcast")?.let { bc ->
             showBreakoutBroadcastJson(bc)
@@ -799,6 +1487,39 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
             showTemporaryBanner("Breakout rooms are closing soon. Return to the main room.")
         } else if (status == "idle" && _activeBreakoutRoom.value != null) {
             returnToMainRoom()
+            return
+        }
+
+        // Web v0.3.0 Auto-Move & Late Joiner Routing for regular participants
+        val currentSession = _session.value
+        if (currentSession != null &&
+            status == "active" &&
+            !_canManageBreakouts.value &&
+            _activeBreakoutRoom.value == null &&
+            !_isSwitchingBreakout.value &&
+            roundNumber > 0
+        ) {
+            if (autoMove && assignedRoomId != null && autoMovedBreakoutRound != roundNumber) {
+                val target = roomsList.firstOrNull { it.id == assignedRoomId }
+                if (target != null) {
+                    autoMovedBreakoutRound = roundNumber
+                    joinBreakoutRoom(target)
+                }
+            } else if (assignedRoomId == null && mode != "self_select" && lateJoinCheckedBreakoutRound != roundNumber) {
+                lateJoinCheckedBreakoutRound = roundNumber
+                viewModelScope.launch {
+                    val res = LiveKitTokenClient.checkBreakoutLateJoin(buildBreakoutCallerPayload(currentSession))
+                    if (res != null && res.action == "route" && !res.roomId.isNullOrBlank()) {
+                        val target = _breakoutSession.value?.rooms?.firstOrNull { it.id == res.roomId }
+                        if (target != null && res.autoMove && _activeBreakoutRoom.value == null) {
+                            autoMovedBreakoutRound = roundNumber
+                            joinBreakoutRoom(target)
+                        } else {
+                            refreshBreakoutState()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1091,10 +1812,12 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                         if (muteAudio) {
                             runCatching { lkRoom.localParticipant.setMicrophoneEnabled(false) }
                             _isMicEnabled.value = false
+                            syncOngoingCallService(resetTimer = false)
                         }
                         if (turnOffVideo) {
                             runCatching { lkRoom.localParticipant.setCameraEnabled(false) }
                             _isCameraEnabled.value = false
+                            syncOngoingCallService(resetTimer = false)
                         }
                         val notice = when {
                             muteAudio && turnOffVideo -> "$actorLabel muted your mic and turned off your camera."
@@ -1300,6 +2023,146 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                 }
         }.onFailure { e ->
             Log.w("LiveCallViewModel", "Cloud room chat listener failed", e)
+        }
+    }
+
+    private fun startCloudRoomStatusSync(mainRoomName: String?, courseId: String?) {
+        val roomKey = getSafeRoomDocKey(mainRoomName, courseId)
+        if (roomKey == activeCloudStatusRoomKey && cloudRoomStatusListener != null) return
+        stopCloudRoomStatusSync()
+        activeCloudStatusRoomKey = roomKey
+
+        runCatching {
+            cloudRoomStatusListener = firestore
+                .collection("webrtc_rooms")
+                .document(roomKey)
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null || !snap.exists()) return@addSnapshotListener
+                    val data = snap.data ?: return@addSnapshotListener
+
+                    val status = (data["status"] as? String)?.trim()
+                    if (status == "ended" && _session.value?.isHost != true && _uiState.value is LiveCallUiState.Connected) {
+                        leaveCall()
+                        return@addSnapshotListener
+                    }
+
+                    val recMode = (data["recordingPermissionMode"] as? String)?.trim()
+                    if (recMode in listOf("none", "moderators", "all")) {
+                        _recordingPermissionMode.value = recMode!!
+                    }
+
+                    val authList = (data["authorizedScreenSharers"] as? List<*>)
+                        ?.mapNotNull { it?.toString()?.trim()?.ifBlank { null } }
+                    if (authList != null) {
+                        _authorizedScreenSharers.value = authList.toSet()
+                        recomputePermissions()
+                    }
+
+                    val modsRaw = data["moderators"] as? List<*>
+                    if (modsRaw != null) {
+                        val arr = JSONArray()
+                        modsRaw.forEach { item ->
+                            val map = item as? Map<*, *> ?: return@forEach
+                            arr.put(
+                                JSONObject().apply {
+                                    put("id", map["id"]?.toString().orEmpty())
+                                    map["userId"]?.toString()?.let { put("userId", it) }
+                                    put("displayName", map["displayName"]?.toString().orEmpty())
+                                    put("grantedAt", (map["grantedAt"] as? Number)?.toLong() ?: System.currentTimeMillis())
+                                    map["grantedBy"]?.toString()?.let { put("grantedBy", it) }
+                                }
+                            )
+                        }
+                        parseModeratorsArray(arr)
+                    }
+
+                    val breakoutStr = (data["breakoutStateJson"] as? String)?.trim()
+                    if (!breakoutStr.isNullOrBlank()) {
+                        runCatching { JSONObject(breakoutStr) }.getOrNull()?.let { breakoutObj ->
+                            parseBreakoutStateJson(breakoutObj)
+                        }
+                    }
+
+                    val broadcastStr = (data["breakoutBroadcastJson"] as? String)?.trim()
+                    if (!broadcastStr.isNullOrBlank()) {
+                        runCatching { JSONObject(broadcastStr) }.getOrNull()?.let { bcObj ->
+                            val expiresAt = bcObj.optLong("expiresAt", 0L)
+                            if (expiresAt == 0L || expiresAt > System.currentTimeMillis()) {
+                                showBreakoutBroadcastJson(bcObj)
+                            }
+                        }
+                    }
+                }
+        }.onFailure { e ->
+            Log.w("LiveCallViewModel", "Cloud room status listener failed", e)
+        }
+
+        // Also subscribe to persisted cloud transcripts (Web liveSessionCloudSync.ts parity)
+        runCatching {
+            cloudTranscriptListener = firestore
+                .collection("webrtc_rooms")
+                .document(roomKey)
+                .collection("transcripts")
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limitToLast(MAX_CAPTIONS_HISTORY.toLong())
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null || snap.isEmpty) return@addSnapshotListener
+                    val entries = snap.documents.mapNotNull { doc ->
+                        val text = (doc.getString("text") ?: "").trim()
+                        if (text.isBlank()) return@mapNotNull null
+                        CallCaptionEntry(
+                            id = (doc.getString("id") ?: doc.id).trim().ifBlank { doc.id },
+                            identity = (doc.getString("speaker") ?: "Speaker").trim(),
+                            speaker = (doc.getString("speaker") ?: "Participant").trim(),
+                            role = (doc.getString("role") ?: "Attendee").trim(),
+                            text = text,
+                            isFinal = doc.getBoolean("isFinal") ?: true,
+                            timestamp = (doc.getString("timestamp") ?: "").trim(),
+                            createdAtMs = (doc.get("createdAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+                        )
+                    }
+                    if (entries.isNotEmpty()) {
+                        val byId = LinkedHashMap<String, CallCaptionEntry>()
+                        _liveCaptions.value.forEach { byId[it.id] = it }
+                        entries.forEach { byId[it.id] = it }
+                        _liveCaptions.value = byId.values.sortedBy { it.createdAtMs }.takeLast(MAX_CAPTIONS_HISTORY)
+                    }
+                }
+        }.onFailure { e ->
+            Log.w("LiveCallViewModel", "Cloud transcript listener failed", e)
+        }
+    }
+
+    private fun stopCloudRoomStatusSync() {
+        runCatching { cloudRoomStatusListener?.remove() }
+        cloudRoomStatusListener = null
+        runCatching { cloudTranscriptListener?.remove() }
+        cloudTranscriptListener = null
+        activeCloudStatusRoomKey = ""
+    }
+
+    private fun publishCloudRoomState(
+        roomName: String,
+        courseId: String?,
+        eventId: String?,
+        patch: Map<String, Any?>
+    ) {
+        val roomKey = getSafeRoomDocKey(roomName, courseId)
+        val now = System.currentTimeMillis()
+        val payload = hashMapOf<String, Any?>(
+            "roomName" to normalizeLiveRoomName(roomName, courseId),
+            "courseId" to courseId?.ifBlank { null },
+            "eventId" to eventId?.ifBlank { null },
+            "lastActivityAt" to now,
+            "updatedAt" to now
+        )
+        payload.putAll(patch)
+        runCatching {
+            firestore.collection("webrtc_rooms")
+                .document(roomKey)
+                .set(payload, SetOptions.merge())
+        }.onFailure { e ->
+            Log.w("LiveCallViewModel", "Failed to publish cloud room state", e)
         }
     }
 
@@ -1668,6 +2531,14 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         if (allow) next.add(targetIdentity) else next.remove(targetIdentity)
         _authorizedScreenSharers.value = next
         publishScreenShareAuth(lkRoom, next, targetIdentity, allow)
+        _session.value?.let { s ->
+            publishCloudRoomState(
+                s.roomName,
+                s.courseId,
+                s.eventId,
+                mapOf("authorizedScreenSharers" to next.toList())
+            )
+        }
     }
 
     fun toggleParticipantModerator(target: CallParticipantUi) {
@@ -1695,6 +2566,18 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         }
         _moderators.value = current
         publishModeratorsSync(lkRoom, current)
+        _session.value?.let { s ->
+            val modsMaps = current.map { mod ->
+                hashMapOf<String, Any?>(
+                    "id" to mod.id,
+                    "userId" to mod.userId,
+                    "displayName" to mod.displayName,
+                    "grantedAt" to mod.grantedAt,
+                    "grantedBy" to mod.grantedBy
+                )
+            }
+            publishCloudRoomState(s.roomName, s.courseId, s.eventId, mapOf("moderators" to modsMaps))
+        }
         refreshParticipants()
     }
 
@@ -1978,12 +2861,17 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         val lkRoom = room ?: return
         val next = !_isMicEnabled.value
         viewModelScope.launch {
+            if (next) {
+                syncOngoingCallService(resetTimer = false, micEnabledOverride = true)
+            }
             runCatching { lkRoom.localParticipant.setMicrophoneEnabled(next) }
                 .onSuccess {
                     _isMicEnabled.value = next
+                    syncOngoingCallService(resetTimer = false)
                     refreshParticipants()
                 }
                 .onFailure {
+                    syncOngoingCallService(resetTimer = false)
                     showTemporaryBanner("Unable to toggle microphone. Check audio permission.")
                 }
         }
@@ -1997,12 +2885,17 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         }
         val next = !_isCameraEnabled.value
         viewModelScope.launch {
+            if (next) {
+                syncOngoingCallService(resetTimer = false, camEnabledOverride = true)
+            }
             runCatching { lkRoom.localParticipant.setCameraEnabled(next) }
                 .onSuccess {
                     _isCameraEnabled.value = next
+                    syncOngoingCallService(resetTimer = false)
                     refreshParticipants()
                 }
                 .onFailure {
+                    syncOngoingCallService(resetTimer = false)
                     showTemporaryBanner("Unable to toggle camera. Check camera permission.")
                 }
         }
@@ -2021,12 +2914,231 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         _isSpeakerOn.value = next
     }
 
+    private fun registerScreenStateReceiver() {
+        if (isScreenStateReceiverRegistered) return
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(
+                appContext,
+                screenStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            isScreenStateReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        if (!isScreenStateReceiverRegistered) return
+        runCatching {
+            appContext.unregisterReceiver(screenStateReceiver)
+        }
+        isScreenStateReceiverRegistered = false
+    }
+
+    /**
+     * Proactively verifies and restores microphone & camera capture across screen-off,
+     * lock/unlock, and network reconnection transitions so OEM power managers never silence
+     * the mic or freeze local video.
+     */
+    private suspend fun ensureActiveMediaTracksHealthy(restartCameraIfNeeded: Boolean) {
+        val lkRoom = room ?: return
+        if (isUserInitiatedLeave || _uiState.value !is LiveCallUiState.Connected) return
+
+        applySpeakerRouting(_isSpeakerOn.value)
+
+        if (_isMicEnabled.value && lastAudioPermGranted) {
+            val micPub = lkRoom.localParticipant.getTrackPublication(Track.Source.MICROPHONE)
+            if (micPub == null || micPub.muted) {
+                runCatching { lkRoom.localParticipant.setMicrophoneEnabled(true) }
+            }
+        }
+
+        if (_isCameraEnabled.value && lastCameraPermGranted && !_isAudioOnlyMode.value) {
+            val camPub = lkRoom.localParticipant.getTrackPublication(Track.Source.CAMERA)
+            if (camPub == null || camPub.muted) {
+                runCatching { lkRoom.localParticipant.setCameraEnabled(true) }
+            } else if (restartCameraIfNeeded) {
+                val localVideo = camPub.track as? LocalVideoTrack
+                if (localVideo != null) {
+                    runCatching { localVideo.restartTrack() }
+                }
+            }
+        }
+
+        syncOngoingCallService(resetTimer = false)
+        refreshParticipants()
+    }
+
+    /**
+     * Automatically reconnects the user to the active call (main room or breakout room) if a
+     * transient screen-off, Doze, or network hiccup drops the underlying LiveKit WebSocket.
+     */
+    private fun attemptAutoReconnect() {
+        if (autoReconnectJob?.isActive == true || isUserInitiatedLeave) return
+        val currentSession = _session.value ?: return
+        val activeBreakout = _activeBreakoutRoom.value
+        val wantedMic = _isMicEnabled.value
+        val wantedCam = _isCameraEnabled.value
+
+        autoReconnectJob = viewModelScope.launch {
+            val retryDelaysMs = listOf(1500L, 2500L, 4000L, 6000L, 8000L, 10000L)
+            _statusBanner.value = "Reconnecting to live call..."
+            syncOngoingCallService(resetTimer = false)
+
+            for (backoffMs in retryDelaysMs) {
+                if (isUserInitiatedLeave || _session.value?.roomName != currentSession.roomName) {
+                    return@launch
+                }
+                delay(backoffMs)
+                if (isUserInitiatedLeave || _session.value?.roomName != currentSession.roomName) {
+                    return@launch
+                }
+
+                val tokenResult = if (activeBreakout != null) {
+                    val myEmail = resolveLocalEmail()
+                    val myKey = computeBreakoutParticipantKey(
+                        email = myEmail,
+                        userId = currentSession.userId,
+                        identity = localIdentity
+                    )
+                    LiveKitTokenClient.requestBreakoutRoomToken(
+                        mainRoomName = currentSession.roomName,
+                        targetRoomId = activeBreakout.id,
+                        participantIdentity = localIdentity,
+                        participantName = resolveLocalDisplayName(),
+                        userId = currentSession.userId,
+                        role = currentSession.userRole,
+                        isHost = currentSession.isHost,
+                        courseId = currentSession.courseId,
+                        eventId = currentSession.eventId,
+                        email = myEmail,
+                        participantKey = myKey
+                    )
+                } else {
+                    LiveKitTokenClient.fetchToken(
+                        roomName = currentSession.roomName,
+                        participantIdentity = localIdentity,
+                        participantName = resolveLocalDisplayName(),
+                        userId = currentSession.userId,
+                        role = currentSession.userRole,
+                        isHost = currentSession.isHost,
+                        courseId = currentSession.courseId,
+                        eventId = currentSession.eventId
+                    )
+                }
+
+                val tokenData = tokenResult.getOrNull() ?: continue
+                disconnectRoomOnly()
+                val reconnected = connectToLiveKitRoom(
+                    wsUrl = tokenData.wsUrl,
+                    token = tokenData.token,
+                    session = currentSession,
+                    hasAudioPermission = lastAudioPermGranted,
+                    hasCameraPermission = lastCameraPermGranted,
+                    joinWithMicOn = wantedMic,
+                    joinWithCamOn = wantedCam,
+                    resetTimer = false
+                )
+                if (reconnected) {
+                    _statusBanner.value = null
+                    showTemporaryBanner("Reconnected to live call", 2500L)
+                    return@launch
+                }
+            }
+
+            if (!isUserInitiatedLeave) {
+                _statusBanner.value = null
+                _uiState.value = LiveCallUiState.Error("Connection lost. Tap Retry to rejoin the live session.")
+            }
+        }
+    }
+
+    private fun syncOngoingCallService(
+        resetTimer: Boolean = false,
+        micEnabledOverride: Boolean? = null,
+        camEnabledOverride: Boolean? = null
+    ) {
+        val currentSession = _session.value ?: return
+        val breakout = _activeBreakoutRoom.value
+        val title = breakout?.name?.ifBlank { null }
+            ?: currentSession.title.ifBlank { "Backpack Live Call" }
+        val subtitle = if (breakout != null) "Breakout · ${currentSession.title}" else null
+        LiveCallServiceBridge.onToggleMic = { toggleMicrophone() }
+        LiveCallServiceBridge.onLeaveCall = { leaveCall() }
+        LiveCallForegroundService.startOrUpdate(
+            context = appContext,
+            roomTitle = title,
+            isMicEnabled = micEnabledOverride ?: _isMicEnabled.value,
+            isCameraEnabled = camEnabledOverride ?: (_isCameraEnabled.value && !_isAudioOnlyMode.value),
+            subtitle = subtitle,
+            resetTimer = resetTimer
+        )
+    }
+
+    private fun restoreNormalAudioMode() {
+        runCatching {
+            audioSwitchHandler?.stop()
+        }
+        audioSwitchHandler = null
+        runCatching {
+            val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+            }
+            audioManager.mode = AudioManager.MODE_NORMAL
+        }
+    }
+
     private fun applySpeakerRouting(speakerOn: Boolean) {
+        val handler = audioSwitchHandler
+        if (handler != null) {
+            val devices = runCatching { handler.availableAudioDevices }.getOrNull().orEmpty()
+            val preferred = if (speakerOn) {
+                devices.firstOrNull { it is AudioDevice.Speakerphone }
+            } else {
+                devices.firstOrNull { it is AudioDevice.BluetoothHeadset }
+                    ?: devices.firstOrNull { it is AudioDevice.WiredHeadset }
+                    ?: devices.firstOrNull { it is AudioDevice.Earpiece }
+            }
+            if (preferred != null) {
+                runCatching { handler.selectDevice(preferred) }
+                return
+            }
+        }
+
         runCatching {
             val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = speakerOn
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = audioManager.availableCommunicationDevices
+                val targetDevice = if (speakerOn) {
+                    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                } else {
+                    devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                }
+                if (targetDevice != null) {
+                    audioManager.setCommunicationDevice(targetDevice)
+                } else {
+                    @Suppress("DEPRECATION")
+                    audioManager.isSpeakerphoneOn = speakerOn
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = speakerOn
+            }
         }
     }
 
@@ -2080,6 +3192,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun leaveCall() {
+        isUserInitiatedLeave = true
         val currentSession = _session.value
         if (_activeBreakoutRoom.value != null && currentSession != null) {
             viewModelScope.launch {
@@ -2100,6 +3213,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun endCallForAll(activeEvent: AppEvent? = null, scheduleOwnerDocId: String? = null) {
+        isUserInitiatedLeave = true
         val currentSession = _session.value
         val lkRoom = room
         viewModelScope.launch {
@@ -2107,6 +3221,12 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
                 runCatching {
                     val packet = JSONObject().put("kind", "bp-room-ended").toString().toByteArray(Charsets.UTF_8)
                     lkRoom.localParticipant.publishData(packet, DataPublishReliability.RELIABLE)
+                    publishCloudRoomState(
+                        currentSession.roomName,
+                        currentSession.courseId,
+                        currentSession.eventId,
+                        mapOf("status" to "ended", "endedAt" to System.currentTimeMillis())
+                    )
                     delay(120L)
                 }
             }
@@ -2127,6 +3247,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun resetState() {
+        isUserInitiatedLeave = true
         cleanupRoomInternal()
         _session.value = null
         _uiState.value = LiveCallUiState.Idle
@@ -2145,7 +3266,11 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun cleanupRoomInternal() {
+        autoReconnectJob?.cancel()
+        autoReconnectJob = null
+        unregisterScreenStateReceiver()
         stopCloudRoomChatSync()
+        stopCloudRoomStatusSync()
         durationTimerJob?.cancel()
         durationTimerJob = null
         toastClearJob?.cancel()
@@ -2157,7 +3282,12 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         broadcastClearJob?.cancel()
         broadcastClearJob = null
         disconnectRoomOnly()
+        restoreNormalAudioMode()
+        LiveCallForegroundService.stop(appContext)
+        LiveCallServiceBridge.clear()
         isChatOpen = false
+        autoMovedBreakoutRound = 0
+        lateJoinCheckedBreakoutRound = 0
         remoteDisplayNames.clear()
         remoteRoleLabels.clear()
         participantReactions.clear()
@@ -2170,6 +3300,7 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         _moderators.value = emptyList()
         _isLocalModerator.value = false
         _canModerateCall.value = false
+        _canManageBreakouts.value = false
         _statusBanner.value = null
         _chatMessages.value = emptyList()
         _unreadChatCount.value = 0
@@ -2188,9 +3319,15 @@ class LiveCallViewModel(application: Application) : AndroidViewModel(application
         _activeBreakoutRoom.value = null
         _breakoutBroadcast.value = null
         _isSwitchingBreakout.value = false
+        _isBreakoutActionBusy.value = false
+        _breakoutError.value = null
+        _roomCallIns.value = emptyList()
+        _busyCallInUserIds.value = emptySet()
+        _callInError.value = null
     }
 
     override fun onCleared() {
+        isUserInitiatedLeave = true
         super.onCleared()
         cleanupRoomInternal()
     }

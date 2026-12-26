@@ -35,6 +35,110 @@ object NotificationHelper {
                 notificationManager?.createNotificationChannel(channel)
             }
         }
+        IncomingCallNotificationManager.createCallNotificationChannel(context)
+    }
+
+    /**
+     * Detects whether a Firestore push notification represents an active incoming call
+     * (live class started, live event started, or direct call-in) rather than a passive reminder.
+     */
+    fun isIncomingCallPushNotification(item: NotificationItem): Boolean {
+        val typeLower = item.type.trim().lowercase()
+        val combined = "${item.title} ${item.message}".lowercase()
+
+        // Never treat pre-event reminders or ended/cancelled notices as active ringing calls
+        val isPassiveOrEnded = combined.contains("starting in") ||
+            combined.contains("in 30 min") ||
+            combined.contains("reminder") ||
+            combined.contains("ended") ||
+            combined.contains("cancelled") ||
+            combined.contains("canceled") ||
+            combined.contains("missed") ||
+            combined.contains("declined") ||
+            combined.contains("scheduled for") ||
+            combined.contains("recording")
+        if (isPassiveOrEnded) return false
+
+        if (typeLower == "call_in" || typeLower == "incoming_call" || typeLower == "live_call") {
+            return true
+        }
+        if (typeLower == "live_class" || typeLower == "live_event") {
+            return combined.contains("live") ||
+                combined.contains("started") ||
+                combined.contains("calling") ||
+                combined.contains("join now") ||
+                combined.contains("in progress")
+        }
+        return combined.contains("is calling you") ||
+            combined.contains("calling you into") ||
+            combined.contains("live class has started") ||
+            combined.contains("live class started") ||
+            combined.contains("live event has started") ||
+            combined.contains("live event started") ||
+            combined.contains("live session has started") ||
+            combined.contains("live session started") ||
+            combined.contains("incoming call")
+    }
+
+    private fun buildIncomingCallFromNotification(item: NotificationItem): com.example.data.model.IncomingCallInfo {
+        val rawLink = item.linkUrl?.trim().orEmpty()
+        val parsedUri = runCatching {
+            if (rawLink.isBlank()) null
+            else if (rawLink.startsWith("http://") || rawLink.startsWith("https://")) android.net.Uri.parse(rawLink)
+            else android.net.Uri.parse("https://backpack-edu.com/${rawLink.trimStart('/')}")
+        }.getOrNull()
+
+        val queryCourseId = parsedUri?.getQueryParameter("courseId")?.ifBlank { null }
+        val queryEventId = parsedUri?.getQueryParameter("eventId")?.ifBlank { null }
+        val queryScheduleId = parsedUri?.getQueryParameter("scheduleEventId")?.ifBlank { null }
+            ?: parsedUri?.getQueryParameter("sessionId")?.ifBlank { null }
+        val queryCallInId = parsedUri?.getQueryParameter("callInId")?.ifBlank { null }
+        val queryRoom = parsedUri?.getQueryParameter("room")?.ifBlank { null }
+
+        val segments = parsedUri?.pathSegments.orEmpty()
+        val pathCourseId = segments.indexOf("courses").takeIf { it >= 0 && it + 1 < segments.size }
+            ?.let { segments[it + 1] }?.ifBlank { null }
+        val pathEventId = segments.indexOf("events").takeIf { it >= 0 && it + 1 < segments.size }
+            ?.let { segments[it + 1] }?.ifBlank { null }
+
+        val resolvedCourseId = item.courseId?.ifBlank { null } ?: queryCourseId ?: pathCourseId
+        val resolvedEventId = queryEventId ?: pathEventId
+        val isEventCall = !resolvedEventId.isNullOrBlank() ||
+            item.type.equals("live_event", ignoreCase = true) ||
+            ("${item.title} ${item.message}".lowercase().contains("live event") && resolvedCourseId.isNullOrBlank())
+
+        val roomName = queryRoom
+            ?: resolvedEventId?.let { "event-$it" }
+            ?: resolvedCourseId?.let { "class-$it" }
+            ?: "backpack-live-${item.id.take(12)}"
+
+        val cleanTitle = item.title
+            .replace(Regex("^(Live Class Started|Live Event Started|Incoming Call|Direct Call-In)\\s*[:\\-–]?\\s*", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifBlank { item.title.ifBlank { if (isEventCall) "Live Event" else "Live Class" } }
+
+        val callerName = Regex("^([A-Za-z0-9 .'_-]{2,40})\\s+(is calling you|started a live)", RegexOption.IGNORE_CASE)
+            .find(item.message.trim())
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+            ?.ifBlank { null }
+            ?: if (isEventCall) "Backpack Live Event" else "Backpack Live Class"
+
+        return com.example.data.model.IncomingCallInfo(
+            callKey = "notif_call_${item.id}",
+            title = cleanTitle,
+            hostName = callerName,
+            orgName = item.message.trim().take(90).ifBlank { null },
+            isEventCall = isEventCall,
+            courseId = resolvedCourseId,
+            eventId = resolvedEventId,
+            scheduleEventId = queryScheduleId,
+            roomName = roomName,
+            callInId = queryCallInId,
+            expiresAtMs = System.currentTimeMillis() + 55_000L,
+            joinUrl = rawLink.ifBlank { null }
+        )
     }
 
     private fun shouldDeliverNotification(context: Context, categoryHint: String): Boolean {
@@ -62,6 +166,16 @@ object NotificationHelper {
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
             if (!hasPermission) return
+        }
+
+        // Route active live call / direct call-in push notifications through full-screen
+        // CallStyle incoming call notifications (Teams / Google Meet style).
+        if (isIncomingCallPushNotification(item)) {
+            val callInfo = buildIncomingCallFromNotification(item)
+            if (!IncomingCallNotificationManager.isCallDismissed(callInfo.callKey)) {
+                IncomingCallNotificationManager.showIncomingCallNotification(context, callInfo)
+            }
+            return
         }
 
         createNotificationChannel(context)

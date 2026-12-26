@@ -143,7 +143,13 @@ object FileUploadUtil {
         }
 
         val baos = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 75, baos)
+        var quality = 78
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+        while (baos.size() > MAX_FIRESTORE_DOC_BYTES && quality > 34) {
+            quality -= 14
+            baos.reset()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+        }
         if (scaled !== sampled) scaled.recycle()
         sampled.recycle()
 

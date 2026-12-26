@@ -53,9 +53,8 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * Full-screen native phone-call style Incoming Call screen with continuous device ringtone,
- * phone vibration cadence, animated pulsing caller rings, mute ringtone toggle,
- * Decline button, and tap-or-swipe-up Answer button.
+ * Full-screen native phone-call style Incoming Call Dialog shown while the user is actively
+ * inside Backpack. Shares the exact same `IncomingLiveCallContent` layout as `IncomingCallActivity`.
  */
 @Composable
 fun IncomingLiveCallModal(
@@ -66,12 +65,66 @@ fun IncomingLiveCallModal(
 ) {
     if (incomingCall == null) return
 
+    Dialog(
+        onDismissRequest = { /* Native phone calls require Accept or Decline */ },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
+    ) {
+        IncomingLiveCallContent(
+            incomingCall = incomingCall,
+            onAccept = onAccept,
+            onDismiss = onDismiss,
+            playLocalRingtone = true,
+            modifier = modifier
+        )
+    }
+}
+
+/**
+ * Shared full-screen Teams / Google Meet style Incoming Call UI used by both the in-app
+ * modal and the lock-screen `IncomingCallActivity` launched by `CallStyle` full-screen intents.
+ */
+@Composable
+fun IncomingLiveCallContent(
+    incomingCall: IncomingCallInfo,
+    onAccept: (IncomingCallInfo) -> Unit,
+    onDismiss: (IncomingCallInfo) -> Unit,
+    playLocalRingtone: Boolean = true,
+    onMuteChanged: (Boolean) -> Unit = {},
+    onExpired: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     var isRingMuted by remember(incomingCall.callKey) { mutableStateOf(false) }
     var acceptDragOffsetY by remember(incomingCall.callKey) { mutableFloatStateOf(0f) }
+    val isDirectCallIn = !incomingCall.callInId.isNullOrBlank()
+    var remainingSecs by remember(incomingCall.callKey, incomingCall.expiresAtMs) {
+        val exp = incomingCall.expiresAtMs
+        mutableIntStateOf(
+            if (exp != null) kotlin.math.ceil((exp - System.currentTimeMillis()).coerceAtLeast(0L) / 1000.0).toInt()
+            else 0
+        )
+    }
 
-    // Manage audible device ringtone + phone vibration pattern cleanly
-    DisposableEffect(incomingCall.callKey, isRingMuted) {
+    LaunchedEffect(incomingCall.callKey, incomingCall.expiresAtMs) {
+        val exp = incomingCall.expiresAtMs ?: return@LaunchedEffect
+        while (true) {
+            val left = kotlin.math.ceil((exp - System.currentTimeMillis()).coerceAtLeast(0L) / 1000.0).toInt()
+            remainingSecs = left
+            if (left <= 0) {
+                onExpired()
+                break
+            }
+            delay(1_000L)
+        }
+    }
+
+    // Manage audible device ringtone + phone vibration pattern cleanly when not already handled by system notification
+    DisposableEffect(incomingCall.callKey, isRingMuted, playLocalRingtone) {
         var ringtone: Ringtone? = null
         val vibrator: Vibrator? = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -82,7 +135,7 @@ fun IncomingLiveCallModal(
             }
         }.getOrNull()
 
-        if (!isRingMuted) {
+        if (playLocalRingtone && !isRingMuted) {
             runCatching {
                 val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                     ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
@@ -117,8 +170,8 @@ fun IncomingLiveCallModal(
     }
 
     // Fallback ringtone replay loop on pre-Android 9 devices
-    LaunchedEffect(incomingCall.callKey, isRingMuted) {
-        if (!isRingMuted && Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+    LaunchedEffect(incomingCall.callKey, isRingMuted, playLocalRingtone) {
+        if (playLocalRingtone && !isRingMuted && Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             while (true) {
                 delay(3500L)
                 runCatching {
@@ -177,37 +230,31 @@ fun IncomingLiveCallModal(
             .ifBlank { "BP" }
     }
 
-    Dialog(
-        onDismissRequest = { /* Native phone calls require Accept or Decline */ },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false
-        )
-    ) {
-        // Pressing system back silences the ringer just like a native phone call
-        BackHandler {
+    // Pressing system back silences the ringer just like a native phone call
+    BackHandler {
+        if (!isRingMuted) {
             isRingMuted = true
+            onMuteChanged(true)
         }
+    }
 
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF060E1F),
-                            Color(0xFF0E1F3D),
-                            Color(0xFF071124),
-                            Color(0xFF040812)
-                        )
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF060E1F),
+                        Color(0xFF0E1F3D),
+                        Color(0xFF071124),
+                        Color(0xFF040812)
                     )
                 )
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .testTag("incoming_live_call_modal")
-        ) {
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag("incoming_live_call_modal")
+    ) {
             // Subtle atmospheric emerald radial aura behind caller hero
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height * 0.38f)
@@ -261,7 +308,11 @@ fun IncomingLiveCallModal(
                                     .background(BackpackStatusGreen)
                             )
                             Text(
-                                text = if (incomingCall.isEventCall) "INCOMING LIVE EVENT" else "INCOMING LIVE CLASS",
+                                text = when {
+                                    isDirectCallIn -> "DIRECT CALL-IN"
+                                    incomingCall.isEventCall -> "INCOMING LIVE EVENT"
+                                    else -> "INCOMING LIVE CLASS"
+                                },
                                 color = Color(0xFFA7F3D0),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -271,7 +322,11 @@ fun IncomingLiveCallModal(
                     }
 
                     FilledTonalIconButton(
-                        onClick = { isRingMuted = !isRingMuted },
+                        onClick = {
+                            val nextMuted = !isRingMuted
+                            isRingMuted = nextMuted
+                            onMuteChanged(nextMuted)
+                        },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = Color.White.copy(alpha = 0.12f),
                             contentColor = Color.White
@@ -382,8 +437,33 @@ fun IncomingLiveCallModal(
                         )
                     }
 
+                    incomingCall.callInNote?.trim()?.ifBlank { null }?.let { note ->
+                        Surface(
+                            color = Color.White.copy(alpha = 0.10f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 20.dp)
+                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                        ) {
+                            Text(
+                                text = "\"$note\"",
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
                     Text(
-                        text = if (isRingMuted) "Ringing (Muted)..." else "Ringing...",
+                        text = when {
+                            isDirectCallIn && remainingSecs > 0 ->
+                                if (isRingMuted) "Ringing (Muted) · ${remainingSecs}s" else "Ringing · ${remainingSecs}s"
+                            else -> if (isRingMuted) "Ringing (Muted)..." else "Ringing..."
+                        },
                         color = BackpackStatusGreen,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -519,7 +599,6 @@ fun IncomingLiveCallModal(
                 }
             }
         }
-    }
 }
 
 /**

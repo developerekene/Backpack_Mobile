@@ -218,7 +218,8 @@ data class LiveCallSession(
     val scheduleEventId: String? = null,
     val participantName: String = "Participant",
     val userId: String = "",
-    val userRole: String = "student"
+    val userRole: String = "student",
+    val callInId: String? = null
 )
 
 data class IncomingCallInfo(
@@ -230,7 +231,12 @@ data class IncomingCallInfo(
     val courseId: String? = null,
     val eventId: String? = null,
     val scheduleEventId: String? = null,
-    val roomName: String
+    val roomName: String,
+    val callInId: String? = null,
+    val callInNote: String? = null,
+    val callerRole: String? = null,
+    val expiresAtMs: Long? = null,
+    val joinUrl: String? = null
 )
 
 data class HostOngoingCallInfo(

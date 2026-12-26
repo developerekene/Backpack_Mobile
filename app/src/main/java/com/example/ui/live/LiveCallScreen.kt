@@ -25,8 +25,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toAndroidRectF
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -35,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.toRect
 import com.example.R
 import com.example.data.model.AppEvent
 import com.example.data.model.LiveCallSession
@@ -63,9 +67,17 @@ fun LiveCallScreen(
     initialCamOn: Boolean = true,
     isInPipMode: Boolean = false,
     onEnterPip: (() -> Unit)? = null,
+    onPipSourceRectChanged: (android.graphics.Rect?) -> Unit = {},
+    onSuppressNextAutoPip: () -> Unit = {},
+    onMinimizeToInAppPip: () -> Unit = {},
     onAdmitWaitingUser: ((AppEvent, String) -> Unit)? = null,
     onAdmitAllWaiting: ((AppEvent) -> Unit)? = null,
     onRejectWaitingUser: ((AppEvent, String) -> Unit)? = null,
+    directoryUsers: List<com.example.data.repository.DirectoryUser> = emptyList(),
+    allCourses: List<com.example.data.model.CourseItem> = emptyList(),
+    organizations: List<com.example.data.model.Organization> = emptyList(),
+    enrollmentRequests: List<com.example.data.model.EnrollmentRequest> = emptyList(),
+    orgMembers: List<com.example.data.model.OrgMember> = emptyList(),
     onExitCall: () -> Unit
 ) {
     val context = LocalContext.current
@@ -101,6 +113,17 @@ fun LiveCallScreen(
     val activeBreakoutRoom by viewModel.activeBreakoutRoom.collectAsState()
     val breakoutBroadcast by viewModel.breakoutBroadcast.collectAsState()
     val isSwitchingBreakout by viewModel.isSwitchingBreakout.collectAsState()
+    val isBreakoutActionBusy by viewModel.isBreakoutActionBusy.collectAsState()
+    val breakoutError by viewModel.breakoutError.collectAsState()
+    val canManageBreakouts by viewModel.canManageBreakouts.collectAsState()
+    val roomCallIns by viewModel.roomCallIns.collectAsState()
+    val busyCallInUserIds by viewModel.busyCallInUserIds.collectAsState()
+    val callInError by viewModel.callInError.collectAsState()
+
+    val activeRingingCallInsCount = remember(roomCallIns) {
+        val now = System.currentTimeMillis()
+        roomCallIns.count { com.example.data.repository.LiveCallInClient.isCallInStillRinging(it, now) }
+    }
 
     var showParticipantsSheet by remember { mutableStateOf(false) }
     var showChatSheet by remember { mutableStateOf(false) }
@@ -108,6 +131,7 @@ fun LiveCallScreen(
     var showOptionsSheet by remember { mutableStateOf(false) }
     var showTranscriptSheet by remember { mutableStateOf(false) }
     var showBreakoutSheet by remember { mutableStateOf(false) }
+    var showCallInSheet by remember { mutableStateOf(false) }
     var showReactionPicker by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
 
@@ -119,6 +143,20 @@ fun LiveCallScreen(
 
     LaunchedEffect(showChatSheet) {
         viewModel.setChatOpen(showChatSheet)
+    }
+
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode) {
+            showParticipantsSheet = false
+            showChatSheet = false
+            showPollsSheet = false
+            showOptionsSheet = false
+            showTranscriptSheet = false
+            showBreakoutSheet = false
+            showCallInSheet = false
+            showReactionPicker = false
+            showLeaveConfirm = false
+        }
     }
 
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
@@ -145,6 +183,12 @@ fun LiveCallScreen(
     }
 
     LaunchedEffect(session.roomName) {
+        val alreadyActiveSameRoom = viewModel.session.value?.roomName == session.roomName &&
+            (uiState is LiveCallUiState.Connected || uiState is LiveCallUiState.Connecting)
+        if (alreadyActiveSameRoom) {
+            permissionsRequested = true
+            return@LaunchedEffect
+        }
         if (!permissionsRequested) {
             permissionsRequested = true
             val hasAudio = ContextCompat.checkSelfPermission(
@@ -162,6 +206,7 @@ fun LiveCallScreen(
                     joinWithCamOn = initialCamOn
                 )
             } else {
+                onSuppressNextAutoPip()
                 mediaPermissionLauncher.launch(
                     arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
                 )
@@ -190,11 +235,12 @@ fun LiveCallScreen(
             showOptionsSheet -> showOptionsSheet = false
             showTranscriptSheet -> showTranscriptSheet = false
             showBreakoutSheet -> showBreakoutSheet = false
+            showCallInSheet -> showCallInSheet = false
             showPollsSheet -> showPollsSheet = false
             showChatSheet -> showChatSheet = false
             showParticipantsSheet -> showParticipantsSheet = false
             showReactionPicker -> showReactionPicker = false
-            else -> showLeaveConfirm = true
+            else -> onMinimizeToInAppPip()
         }
     }
 
@@ -220,6 +266,7 @@ fun LiveCallScreen(
             putExtra(Intent.EXTRA_TEXT, shareText)
         }
         runCatching {
+            onSuppressNextAutoPip()
             context.startActivity(Intent.createChooser(intent, "Share Backpack Live Invite"))
         }
         Unit
@@ -230,12 +277,13 @@ fun LiveCallScreen(
         } else {
             val projectionManager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
             if (projectionManager != null) {
+                onSuppressNextAutoPip()
                 screenCaptureLauncher.launch(projectionManager.createScreenCaptureIntent())
             }
         }
     }
 
-    // Picture-in-Picture minimal video-only stage
+    // System Picture-in-Picture minimal video stage (outside app)
     if (isInPipMode) {
         val room = viewModel.currentRoom()
         val spotlight = screenSharer
@@ -267,6 +315,35 @@ fun LiveCallScreen(
                 )
             } else {
                 CircularProgressIndicator(color = BackpackPrimaryBrightBlue, modifier = Modifier.size(28.dp))
+            }
+
+            // Compact top-start LIVE + mic indicator inside System PiP
+            Surface(
+                color = Color(0xFF0B1220).copy(alpha = 0.82f),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(0.5.dp, BackpackSkyAccent.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isMicEnabled) Icons.Default.Mic else Icons.Default.MicOff,
+                        contentDescription = null,
+                        tint = if (isMicEnabled) BackpackSkyAccent else BackpackStatusRed,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = formatDuration(elapsedSeconds),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
         return
@@ -305,6 +382,17 @@ fun LiveCallScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f)
                     ) {
+                        IconButton(
+                            onClick = onMinimizeToInAppPip,
+                            modifier = Modifier.testTag("live_call_minimize_pip_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Minimize call into PiP",
+                                tint = BackpackDarkTextMain,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
@@ -326,7 +414,7 @@ fun LiveCallScreen(
                                     .clip(RoundedCornerShape(6.dp))
                             )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -634,7 +722,13 @@ fun LiveCallScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .onGloballyPositioned { coords ->
+                        val rect = coords.boundsInWindow().toAndroidRectF().toRect()
+                        if (!rect.isEmpty) {
+                            onPipSourceRectChanged(rect)
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 when (val state = uiState) {
@@ -927,6 +1021,7 @@ fun LiveCallScreen(
             onOpenPolls = { showPollsSheet = true },
             breakoutSession = breakoutSession,
             activeBreakoutRoom = activeBreakoutRoom,
+            canManageBreakouts = canManageBreakouts,
             onOpenBreakoutRooms = {
                 viewModel.refreshBreakoutState()
                 showBreakoutSheet = true
@@ -937,6 +1032,13 @@ fun LiveCallScreen(
             onShareInvite = shareInviteAction,
             canModerateCall = canModerateCall,
             raisedHandCount = raisedHandCount,
+            activeRingingCallInsCount = activeRingingCallInsCount,
+            onOpenCallIn = if (canModerateCall) {
+                {
+                    viewModel.refreshRoomCallIns()
+                    showCallInSheet = true
+                }
+            } else null,
             onMuteAll = { viewModel.muteAllParticipants() },
             onLowerAllHands = { viewModel.lowerAllHands() },
             onDismiss = { showOptionsSheet = false }
@@ -953,12 +1055,36 @@ fun LiveCallScreen(
         )
     }
 
-    // Breakout Rooms Bottom Sheet
+    // Breakout Rooms Bottom Sheet (Full Web v0.3.0 Creation & Management Parity)
     if (showBreakoutSheet) {
         LiveCallBreakoutSheet(
             breakoutSession = breakoutSession,
             activeBreakoutRoom = activeBreakoutRoom,
+            canManageBreakouts = canManageBreakouts,
+            canDelegateManagers = canModerateCall,
+            participants = participants,
             isSwitching = isSwitchingBreakout,
+            isActionBusy = isBreakoutActionBusy,
+            breakoutError = breakoutError,
+            onClearError = { viewModel.clearBreakoutError() },
+            onStartBreakoutRooms = { count, mode, autoMove, durationMins, roomNames, manualAssign ->
+                viewModel.startBreakoutRooms(
+                    roomCount = count,
+                    mode = mode,
+                    autoMove = autoMove,
+                    durationMinutes = durationMins,
+                    roomNames = roomNames,
+                    manualAssignments = manualAssign
+                )
+            },
+            onCloseBreakoutRooms = { viewModel.closeBreakoutRooms() },
+            onSendBroadcast = { viewModel.sendBreakoutBroadcast(it) },
+            onAssignParticipant = { participant, roomId ->
+                viewModel.assignParticipantToBreakout(participant, roomId)
+            },
+            onToggleBreakoutManager = { participant, grant ->
+                viewModel.toggleBreakoutManager(participant, grant)
+            },
             onJoinRoom = { viewModel.joinBreakoutRoom(it) },
             onReturnToMainRoom = { viewModel.returnToMainRoom() },
             onRefresh = { viewModel.refreshBreakoutState() },
@@ -988,7 +1114,44 @@ fun LiveCallScreen(
             onToggleScreenShareAuth = { id, allow -> viewModel.toggleParticipantScreenShareAuth(id, allow) },
             onToggleModerator = { viewModel.toggleParticipantModerator(it) },
             onTogglePin = { viewModel.togglePinParticipant(it) },
+            activeRingingCallInsCount = activeRingingCallInsCount,
+            onOpenCallIn = if (canModerateCall) {
+                {
+                    viewModel.refreshRoomCallIns()
+                    showCallInSheet = true
+                }
+            } else null,
             onDismiss = { showParticipantsSheet = false }
+        )
+    }
+
+    // Host & Moderator Live Call-In Bottom Sheet (Web LiveCallInModal parity)
+    if (showCallInSheet && canModerateCall) {
+        LiveCallInSheet(
+            currentUserId = session.userId,
+            courseId = session.courseId,
+            activeEvent = activeEvent,
+            participants = participants,
+            directoryUsers = directoryUsers,
+            allCourses = allCourses,
+            organizations = organizations,
+            enrollmentRequests = enrollmentRequests,
+            orgMembers = orgMembers,
+            roomCallIns = roomCallIns,
+            busyUserIds = busyCallInUserIds,
+            errorMessage = callInError,
+            onClearError = { viewModel.clearCallInError() },
+            onRefresh = { viewModel.refreshRoomCallIns() },
+            onInitiateCallIn = { candidate, note ->
+                viewModel.initiateCallIn(
+                    candidate = candidate,
+                    note = note,
+                    activeEvent = activeEvent,
+                    onPreAdmitWaiting = onAdmitWaitingUser
+                )
+            },
+            onCancelCallIn = { viewModel.cancelCallIn(it) },
+            onDismiss = { showCallInSheet = false }
         )
     }
 

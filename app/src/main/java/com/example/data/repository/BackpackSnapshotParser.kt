@@ -25,7 +25,8 @@ data class BackpackSnapshotData(
     val discussionChannels: List<DiscussionChannel> = emptyList(),
     val discussionMessages: List<DiscussionMessage> = emptyList(),
     val discussionPolls: List<DiscussionPoll> = emptyList(),
-    val coursePresence: List<CoursePresence> = emptyList()
+    val coursePresence: List<CoursePresence> = emptyList(),
+    val directoryUsers: List<DirectoryUser> = emptyList()
 )
 
 object BackpackSnapshotParser {
@@ -257,6 +258,7 @@ object BackpackSnapshotParser {
         val messagesMap = linkedMapOf<String, DiscussionMessage>()
         val pollsMap = linkedMapOf<String, DiscussionPoll>()
         val presenceMap = linkedMapOf<String, CoursePresence>()
+        val directoryUsersMap = linkedMapOf<String, DirectoryUser>()
 
         for (doc in snapshot.documents) {
             val userMap = getUserMap(doc.data)
@@ -264,6 +266,21 @@ object BackpackSnapshotParser {
 
             if (pInfo != null) {
                 val roleStr = pInfo.str("role")
+                val dirUid = pInfo.strOrNull("id") ?: doc.id
+                val dirEmail = pInfo.str("email")
+                val dirName = pInfo.strOrNull("fullname")
+                    ?: pInfo.strOrNull("name")
+                    ?: pInfo.strOrNull("displayName")
+                    ?: dirEmail.substringBefore("@").ifBlank { null }
+                    ?: "Backpack User"
+                if (dirUid.isNotBlank()) {
+                    directoryUsersMap[dirUid] = DirectoryUser(
+                        id = dirUid,
+                        name = dirName,
+                        email = dirEmail,
+                        role = roleStr.ifBlank { "student" }
+                    )
+                }
                 val hasOrgMarkers = roleStr == "organization" ||
                     pInfo["orgType"] != null ||
                     pInfo["registrationId"] != null ||
@@ -977,7 +994,8 @@ object BackpackSnapshotParser {
             discussionChannels = channelsMap.values.toList(),
             discussionMessages = messagesMap.values.toList(),
             discussionPolls = pollsMap.values.toList(),
-            coursePresence = presenceMap.values.toList()
+            coursePresence = presenceMap.values.toList(),
+            directoryUsers = directoryUsersMap.values.toList()
         )
     }
 

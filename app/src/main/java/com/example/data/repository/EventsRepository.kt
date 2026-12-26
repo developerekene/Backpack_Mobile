@@ -361,9 +361,10 @@ class EventsRepository(context: Context) {
         }
         val existing = event.waitingRoom.firstOrNull { it.userId == uid }
         if (existing?.status == "admitted") return Result.success(event)
+        val displayName = profile.name.ifBlank { profile.displayName.ifBlank { "Participant" } }
         val entry = EventWaitingParticipant(
             userId = uid,
-            name = profile.name.ifBlank { profile.displayName.ifBlank { "Participant" } },
+            name = displayName,
             email = profile.email.ifBlank { null },
             role = profile.userRole.technicalRole,
             sessionId = event.liveSessionId,
@@ -371,11 +372,43 @@ class EventsRepository(context: Context) {
             status = "waiting"
         )
         val nextQueue = event.waitingRoom.filter { it.userId != uid } + entry
-        return updateEvent(event.copy(waitingRoom = nextQueue))
+        val res = updateEvent(event.copy(waitingRoom = nextQueue))
+        if (res.isSuccess) {
+            val roomName = LiveClassHelpers.getEventRoomName(event)
+            WaitingRoomWatcher.recordPendingWaitingRoom(
+                context = appContext,
+                room = roomName,
+                title = event.title,
+                courseId = event.courseId,
+                eventId = event.id,
+                sessionId = event.liveSessionId,
+                isEvent = true
+            )
+            runCatching {
+                LiveCallInClient.requestServerWaitingRoom(
+                    roomName = roomName,
+                    userId = uid,
+                    name = displayName,
+                    email = profile.email.ifBlank { null },
+                    role = profile.userRole.technicalRole,
+                    courseId = event.courseId,
+                    eventId = event.id,
+                    sessionId = event.liveSessionId
+                )
+            }
+        }
+        return res
     }
 
     suspend fun leaveWaitingRoomOrAttendance(event: AppEvent, userId: String): Result<AppEvent> {
         if (userId.isBlank()) return Result.failure(IllegalStateException("User not signed in."))
+        val roomName = LiveClassHelpers.getEventRoomName(event)
+        WaitingRoomWatcher.clearPendingWaitingRoom(
+            context = appContext,
+            room = roomName,
+            eventId = event.id,
+            courseId = event.courseId
+        )
         val nextQueue = event.waitingRoom.filter { it.userId != userId }
         val nextAttendees = event.attendees.filter { it.userId != userId }
         return updateEvent(event.copy(waitingRoom = nextQueue, attendees = nextAttendees))
@@ -399,7 +432,19 @@ class EventsRepository(context: Context) {
                 joinedAt = now
             )
         } else event.attendees
-        return updateEvent(event.copy(waitingRoom = nextQueue, attendees = nextAttendees))
+        val res = updateEvent(event.copy(waitingRoom = nextQueue, attendees = nextAttendees))
+        if (res.isSuccess) {
+            runCatching {
+                LiveCallInClient.admitServerWaitingRoom(
+                    roomName = LiveClassHelpers.getEventRoomName(event),
+                    courseId = event.courseId,
+                    eventId = event.id,
+                    targetUserId = targetUserId,
+                    all = false
+                )
+            }
+        }
+        return res
     }
 
     suspend fun admitAllWaitingUsers(event: AppEvent): Result<AppEvent> {
@@ -421,7 +466,18 @@ class EventsRepository(context: Context) {
                 joinedAt = now
             )
         }
-        return updateEvent(event.copy(waitingRoom = nextQueue, attendees = existingById.values.toList()))
+        val res = updateEvent(event.copy(waitingRoom = nextQueue, attendees = existingById.values.toList()))
+        if (res.isSuccess) {
+            runCatching {
+                LiveCallInClient.admitServerWaitingRoom(
+                    roomName = LiveClassHelpers.getEventRoomName(event),
+                    courseId = event.courseId,
+                    eventId = event.id,
+                    all = true
+                )
+            }
+        }
+        return res
     }
 
     suspend fun rejectWaitingUser(event: AppEvent, targetUserId: String): Result<AppEvent> {
@@ -429,7 +485,18 @@ class EventsRepository(context: Context) {
             if (w.userId == targetUserId) w.copy(status = "rejected") else w
         }
         val nextAttendees = event.attendees.filter { it.userId != targetUserId }
-        return updateEvent(event.copy(waitingRoom = nextQueue, attendees = nextAttendees))
+        val res = updateEvent(event.copy(waitingRoom = nextQueue, attendees = nextAttendees))
+        if (res.isSuccess) {
+            runCatching {
+                LiveCallInClient.rejectServerWaitingRoom(
+                    roomName = LiveClassHelpers.getEventRoomName(event),
+                    targetUserId = targetUserId,
+                    courseId = event.courseId,
+                    eventId = event.id
+                )
+            }
+        }
+        return res
     }
 
     suspend fun markAttending(event: AppEvent, profile: UserProfile): Result<AppEvent> {

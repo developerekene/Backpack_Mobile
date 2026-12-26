@@ -20,6 +20,12 @@ app.get("/ads.txt", (_req, res) => {
   res.send("google.com, pub-5528750606185925, DIRECT, f08c47fec0942fa0\n");
 });
 
+// Google AdMob / IAB Tech Lab app-ads.txt endpoint
+app.get("/app-ads.txt", (_req, res) => {
+  res.type("text/plain");
+  res.send("google.com, pub-5528750606185925, DIRECT, f08c47fec0942fa0\n");
+});
+
 // Paystack Secret Keys - Dynamic Vault Sync + Environment initialization
 let PAYSTACK_TEST_SECRET_KEY = process.env.PAYSTACK_TEST_SECRET_KEY || process.env.VITE_PAYSTACK_TEST_SECRET_KEY || "";
 let PAYSTACK_LIVE_SECRET_KEY = process.env.PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_SECRET_KEY || process.env.VITE_PAYSTACK_LIVE_SECRET_KEY || "";

@@ -58,6 +58,8 @@ fun LiveCallParticipantsSheet(
     onToggleScreenShareAuth: (String, Boolean) -> Unit,
     onToggleModerator: (CallParticipantUi) -> Unit,
     onTogglePin: (String) -> Unit,
+    activeRingingCallInsCount: Int = 0,
+    onOpenCallIn: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -122,6 +124,40 @@ fun LiveCallParticipantsSheet(
                     modifier = Modifier.testTag("live_call_participants_close_btn")
                 ) {
                     Icon(Icons.Default.Close, contentDescription = "Close attendees", tint = BackpackDarkTextMuted)
+                }
+            }
+
+            if (canModerateCall && onOpenCallIn != null) {
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onOpenCallIn()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = com.example.ui.theme.BackpackStatusGreen,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("live_call_participants_call_in_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhoneInTalk,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (activeRingingCallInsCount > 0) {
+                            "Call People In ($activeRingingCallInsCount ringing)"
+                        } else {
+                            "Call People In"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
                 }
             }
 

@@ -52,8 +52,12 @@ import com.example.ui.journal.JournalViewModel
 import com.example.ui.live.HostOngoingCallBanner
 import com.example.ui.live.IncomingLiveCallModal
 import com.example.ui.live.LiveCallGreenRoomDialog
+import com.example.ui.live.LiveCallInAppPipOverlay
 import com.example.ui.live.LiveCallScreen
+import com.example.ui.live.LiveCallUiState
 import com.example.ui.live.LiveCallViewModel
+import com.example.ui.live.WaitingRoomAcceptedPrompt
+import com.example.ui.notifications.EventReminderWatcherEffect
 import com.example.ui.notifications.NotificationsScreen
 import com.example.ui.profile.ProfileAlertsScreen
 import com.example.ui.profile.ProfileAlertsViewModel
@@ -63,6 +67,7 @@ import com.example.ui.submissions.SubmissionsReviewScreen
 import com.example.ui.submissions.SubmissionsViewModel
 import com.example.core.deeplink.DeepLinkTarget
 import com.example.core.offline.OfflineArticleItem
+import kotlinx.coroutines.launch
 import com.example.core.offline.OfflineReadingCache
 import com.example.core.widget.BackpackNextUpWidgetProvider
 import com.example.ui.bookmarks.SavedBookmarksScreen
@@ -90,13 +95,18 @@ fun MainScreen(
     preferences: AppUserPreferences = AppUserPreferences(),
     preferencesStore: AppPreferencesStore? = null,
     isInPipMode: Boolean = false,
+    expandLiveCallTick: Int = 0,
     onToggleTheme: () -> Unit,
-    onActiveLiveCallChanged: (Boolean) -> Unit = {},
+    onActiveLiveCallChanged: (active: Boolean, micEnabled: Boolean) -> Unit = { _, _ -> },
+    onPipSourceRectChanged: (android.graphics.Rect?) -> Unit = {},
+    onSuppressNextAutoPip: () -> Unit = {},
     onEnterPip: (() -> Unit)? = null,
     initialDestination: String? = null,
     onDestinationHandled: () -> Unit = {},
     pendingDeepLink: DeepLinkTarget? = null,
     onDeepLinkHandled: () -> Unit = {},
+    pendingAcceptedCall: IncomingCallInfo? = null,
+    onAcceptedCallHandled: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -142,6 +152,7 @@ fun MainScreen(
     var showPreferencesSheet by rememberSaveable { mutableStateOf(false) }
     var pendingGreenRoomCall by remember { mutableStateOf<LiveCallSession?>(null) }
     var activeLiveCall by remember { mutableStateOf<LiveCallSession?>(null) }
+    var isCallMinimizedInApp by rememberSaveable { mutableStateOf(false) }
     var activeCallInitialMicOn by remember { mutableStateOf(preferences.defaultJoinMicOn) }
     var activeCallInitialCamOn by remember { mutableStateOf(preferences.defaultJoinCamOn) }
     var dismissedCallKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -150,12 +161,37 @@ fun MainScreen(
     var pendingOpenPollId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingOpenCourseId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(activeLiveCall) {
-        onActiveLiveCallChanged(activeLiveCall != null)
+    val liveCallUiState by liveCallViewModel.uiState.collectAsStateWithLifecycle()
+    val liveCallMicEnabled by liveCallViewModel.isMicEnabled.collectAsStateWithLifecycle()
+
+    LaunchedEffect(activeLiveCall, liveCallMicEnabled) {
+        onActiveLiveCallChanged(activeLiveCall != null, liveCallMicEnabled)
+        if (activeLiveCall == null) {
+            isCallMinimizedInApp = false
+        }
+    }
+
+    // Hoisted call-ended lifecycle so ending from In-App PiP, System PiP, or notification always cleans up
+    LaunchedEffect(liveCallUiState) {
+        if (liveCallUiState is LiveCallUiState.Ended && activeLiveCall != null) {
+            liveCallViewModel.resetState()
+            activeLiveCall = null
+            isCallMinimizedInApp = false
+        }
+    }
+
+    // Tapping the ongoing call notification expands the live call back to full screen
+    LaunchedEffect(expandLiveCallTick) {
+        if (expandLiveCallTick > 0 && activeLiveCall != null) {
+            isCallMinimizedInApp = false
+        }
     }
 
     LaunchedEffect(initialDestination) {
         if (!initialDestination.isNullOrBlank()) {
+            if (activeLiveCall != null) {
+                isCallMinimizedInApp = true
+            }
             when (initialDestination.lowercase()) {
                 "dashboard", "home" -> {
                     currentSubScreen = null
@@ -187,6 +223,9 @@ fun MainScreen(
 
     LaunchedEffect(pendingDeepLink) {
         val target = pendingDeepLink ?: return@LaunchedEffect
+        if (activeLiveCall != null) {
+            isCallMinimizedInApp = true
+        }
         when (target.destination) {
             "polls" -> {
                 pendingOpenPollId = target.itemId
@@ -226,8 +265,26 @@ fun MainScreen(
         showHamburgerDrawer = false
     }
 
-    BackHandler(enabled = currentSubScreen != null && !showHamburgerDrawer && activeLiveCall == null) {
+    BackHandler(
+        enabled = currentSubScreen != null &&
+            !showHamburgerDrawer &&
+            (activeLiveCall == null || isCallMinimizedInApp)
+    ) {
         currentSubScreen = null
+    }
+
+    // Pressing Back from the root screen while minimized in In-App PiP enters System PiP
+    // instead of exiting the Activity and disconnecting the active live call.
+    BackHandler(
+        enabled = activeLiveCall != null &&
+            isCallMinimizedInApp &&
+            currentSubScreen == null &&
+            !showHamburgerDrawer &&
+            !showGlobalSearch &&
+            !showPreferencesSheet &&
+            onEnterPip != null
+    ) {
+        onEnterPip?.invoke()
     }
 
     val unreadCount by profileAlertsViewModel.unreadCount.collectAsStateWithLifecycle()
@@ -236,12 +293,31 @@ fun MainScreen(
     val roleCourses by homeViewModel.courses.collectAsStateWithLifecycle()
     val organizations by homeViewModel.organizations.collectAsStateWithLifecycle()
     val enrollmentRequests by homeViewModel.enrollmentRequests.collectAsStateWithLifecycle()
+    val allEnrollmentRequests by homeViewModel.allEnrollmentRequests.collectAsStateWithLifecycle()
     val orgMembers by homeViewModel.orgMembers.collectAsStateWithLifecycle()
+    val allOrgMembers by homeViewModel.allOrgMembers.collectAsStateWithLifecycle()
+    val directoryUsers by homeViewModel.directoryUsers.collectAsStateWithLifecycle()
     val visibleAppEvents by eventsViewModel.visibleEvents.collectAsStateWithLifecycle()
     val visibleJournalPosts by journalViewModel.visiblePosts.collectAsStateWithLifecycle()
     val visiblePolls by pollsViewModel.visiblePolls.collectAsStateWithLifecycle()
     val myPollVotes by pollsViewModel.myVotes.collectAsStateWithLifecycle()
     val isPollSubmitting by pollsViewModel.isSubmitting.collectAsStateWithLifecycle()
+
+    val callInScope = rememberCoroutineScope()
+    var incomingDirectCallIns by remember {
+        mutableStateOf<List<com.example.data.repository.LiveCallInRecord>>(emptyList())
+    }
+    LaunchedEffect(uid, userProfile?.email) {
+        if (uid.isBlank()) {
+            incomingDirectCallIns = emptyList()
+            return@LaunchedEffect
+        }
+        com.example.data.repository.LiveCallInClient
+            .observeIncomingCallIns(uid, userProfile?.email)
+            .collect { records ->
+                incomingDirectCallIns = records
+            }
+    }
 
     LaunchedEffect(pendingOpenCourseId, allCourses) {
         val cid = pendingOpenCourseId ?: return@LaunchedEffect
@@ -346,20 +422,59 @@ fun MainScreen(
         ids
     }
 
+    val globalDismissedCallKeys by com.example.util.IncomingCallNotificationManager.dismissedCallKeys.collectAsStateWithLifecycle()
+    val isIncomingCallActivityOpen by com.example.util.IncomingCallNotificationManager.isIncomingCallActivityOpen.collectAsStateWithLifecycle()
+    val isMainActivityResumed by com.example.util.IncomingCallNotificationManager.isMainActivityResumed.collectAsStateWithLifecycle()
+    val effectiveDismissedCallKeys = remember(dismissedCallKeys, globalDismissedCallKeys) {
+        dismissedCallKeys + globalDismissedCallKeys
+    }
+
     // Exact Web parity (`IncomingLiveClassCallModal.tsx`):
-    // Organisations never get rung; course hosts/creators never get rung for their own class;
-    // callKey includes updatedAt so restarting a live class rings again.
+    // 1) Highest priority: Direct Call-In from a live host/moderator (rings all roles: student, instructor, org).
+    // 2) Broadcast live class ring for enrolled students (organisations & class hosts never get rung).
     val incomingCall: IncomingCallInfo? = remember(
         activeLiveCall,
         role,
         uid,
+        incomingDirectCallIns,
         myStudentCourseIds,
         allCourses,
         allScheduleEvents,
         organizations,
-        dismissedCallKeys
+        effectiveDismissedCallKeys
     ) {
         if (activeLiveCall != null) return@remember null
+
+        val nowMs = System.currentTimeMillis()
+        for (direct in incomingDirectCallIns) {
+            if (!com.example.data.repository.LiveCallInClient.isCallInStillRinging(direct, nowMs)) continue
+            if (direct.callerId == uid) continue
+            val directKey = "callin_${direct.id}"
+            if (directKey in effectiveDismissedCallKeys || direct.id in effectiveDismissedCallKeys) continue
+            val treatAsNativeEventCall = direct.isEventCall ||
+                !direct.eventId.isNullOrBlank() ||
+                direct.courseId.isNullOrBlank()
+            return@remember IncomingCallInfo(
+                callKey = directKey,
+                title = direct.sessionTitle.ifBlank { "Live Session" },
+                hostName = direct.callerName.ifBlank { "Session Host" },
+                orgName = if (direct.callerRole.equals("moderator", ignoreCase = true)) {
+                    "Moderator is calling you in"
+                } else {
+                    "Host is calling you in"
+                },
+                isEventCall = treatAsNativeEventCall,
+                courseId = direct.courseId,
+                eventId = direct.eventId,
+                roomName = direct.room,
+                callInId = direct.id,
+                callInNote = direct.note,
+                callerRole = direct.callerRole,
+                expiresAtMs = direct.expiresAt,
+                joinUrl = direct.joinUrl
+            )
+        }
+
         if (role == UserRole.ORGANISATION) return@remember null
 
         for (sched in allScheduleEvents) {
@@ -375,7 +490,7 @@ fun MainScreen(
                 continue
             }
             val callKey = "${sched.id}_${sched.updatedAt ?: ""}"
-            if (callKey in dismissedCallKeys || sched.id in dismissedCallKeys) continue
+            if (callKey in effectiveDismissedCallKeys || sched.id in effectiveDismissedCallKeys) continue
 
             val org = organizations.firstOrNull { o ->
                 o.id == course.orgId || "org_${o.id}" == course.orgId || o.id == "org_${course.orgId}"
@@ -392,6 +507,117 @@ fun MainScreen(
             )
         }
         null
+    }
+
+    fun handleAcceptIncomingCall(call: IncomingCallInfo) {
+        dismissedCallKeys = dismissedCallKeys + call.callKey
+        com.example.util.IncomingCallNotificationManager.markCallDismissed(call.callKey)
+        call.callInId?.takeIf { it.isNotBlank() }?.let {
+            com.example.util.IncomingCallNotificationManager.markCallDismissed(it)
+        }
+        com.example.util.IncomingCallNotificationManager.cancelIncomingCall(context, call.callKey)
+        val directCallInId = call.callInId
+        if (!directCallInId.isNullOrBlank()) {
+            incomingDirectCallIns = incomingDirectCallIns.filterNot { it.id == directCallInId }
+            callInScope.launch {
+                com.example.data.repository.LiveCallInClient.respondToLiveCallIn(
+                    callInId = directCallInId,
+                    roomName = call.roomName,
+                    status = "accepted",
+                    courseId = call.courseId,
+                    eventId = call.eventId,
+                    senderId = uid
+                )
+            }
+        }
+        if (call.isEventCall && (!call.eventId.isNullOrBlank() || !directCallInId.isNullOrBlank())) {
+            val resolvedName = userProfile?.name?.trim()?.ifBlank { null }
+                ?: userProfile?.displayName?.trim()?.ifBlank { null }
+                ?: userProfile?.email?.substringBefore("@")?.trim()?.ifBlank { null }
+                ?: "Backpack User"
+            isCallMinimizedInApp = false
+            activeLiveCall = LiveCallSession(
+                roomName = call.roomName,
+                title = call.title,
+                subtitle = call.orgName.orEmpty(),
+                isHost = false,
+                courseId = call.courseId,
+                eventId = call.eventId,
+                scheduleEventId = call.scheduleEventId,
+                participantName = resolvedName,
+                userId = uid,
+                userRole = role.technicalRole,
+                callInId = directCallInId
+            )
+        } else if (!directCallInId.isNullOrBlank() && !call.joinUrl.isNullOrBlank()) {
+            // Direct call-in to a Web Live Class — preserve mobile Live Class restriction with pre-admitted callInId
+            WebPortalLauncher.openRelativePathInBrowser(
+                context = context,
+                relativePath = call.joinUrl
+            )
+        } else if (!call.courseId.isNullOrBlank()) {
+            // Live Class is hosted on the Backpack Web App — redirect directly
+            WebPortalLauncher.openLiveClassInBrowser(
+                context = context,
+                courseId = call.courseId,
+                scheduleEventId = call.scheduleEventId,
+                callInId = directCallInId
+            )
+        } else if (!call.joinUrl.isNullOrBlank()) {
+            WebPortalLauncher.openRelativePathInBrowser(
+                context = context,
+                relativePath = call.joinUrl
+            )
+        } else {
+            val resolvedName = userProfile?.name?.trim()?.ifBlank { null }
+                ?: userProfile?.displayName?.trim()?.ifBlank { null }
+                ?: userProfile?.email?.substringBefore("@")?.trim()?.ifBlank { null }
+                ?: "Backpack User"
+            isCallMinimizedInApp = false
+            activeLiveCall = LiveCallSession(
+                roomName = call.roomName,
+                title = call.title,
+                subtitle = call.orgName.orEmpty(),
+                isHost = false,
+                courseId = call.courseId,
+                eventId = call.eventId,
+                scheduleEventId = call.scheduleEventId,
+                participantName = resolvedName,
+                userId = uid,
+                userRole = role.technicalRole,
+                callInId = directCallInId
+            )
+        }
+    }
+
+    // Connect immediately when the user taps "Answer" on a full-screen CallStyle notification or IncomingCallActivity
+    LaunchedEffect(pendingAcceptedCall?.callKey) {
+        val accepted = pendingAcceptedCall ?: return@LaunchedEffect
+        handleAcceptIncomingCall(accepted)
+        onAcceptedCallHandled()
+    }
+
+    // Post native Teams / Google Meet full-screen CallStyle notification whenever an incoming call
+    // arrives while the app is backgrounded or the screen is off/locked; cancel it if the call ends.
+    var lastNotifiedIncomingCallKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(incomingCall?.callKey, isMainActivityResumed) {
+        val call = incomingCall
+        if (call == null) {
+            lastNotifiedIncomingCallKey?.let { prevKey ->
+                com.example.util.IncomingCallNotificationManager.cancelIncomingCall(context, prevKey)
+            }
+            lastNotifiedIncomingCallKey = null
+            return@LaunchedEffect
+        }
+        val activelyVisible = com.example.util.IncomingCallNotificationManager.isAppActivelyVisibleToUser(context)
+        if (!activelyVisible) {
+            lastNotifiedIncomingCallKey = call.callKey
+            com.example.util.IncomingCallNotificationManager.showIncomingCallNotification(context, call)
+        } else if (lastNotifiedIncomingCallKey == call.callKey && !isIncomingCallActivityOpen) {
+            // User brought Backpack back to foreground while ringing; hand off cleanly to in-app full-screen modal
+            com.example.util.IncomingCallNotificationManager.cancelIncomingCall(context, call.callKey)
+            lastNotifiedIncomingCallKey = null
+        }
     }
 
     // Exact Web parity: Host Ongoing Call Banner for instructors/organizations with an active live session
@@ -436,32 +662,55 @@ fun MainScreen(
         null
     }
 
-    // Full-screen Live Event Audio/Video + Screen Sharing Call Screen (with PiP support)
-    activeLiveCall?.let { callSession ->
-        val matchedEvent = remember(visibleAppEvents, callSession.eventId) {
-            callSession.eventId?.let { eid -> visibleAppEvents.firstOrNull { it.id == eid } }
-        }
-        val matchedSchedOwner = remember(allScheduleEvents, callSession.scheduleEventId) {
-            callSession.scheduleEventId?.let { sid ->
-                allScheduleEvents.firstOrNull { it.id == sid }?.ownerDocId
+    // Hoist host-ended-event auto-exit so non-host participants also exit cleanly when minimized in PiP
+    val activeCallMatchedEvent = remember(visibleAppEvents, activeLiveCall?.eventId) {
+        activeLiveCall?.eventId?.let { eid -> visibleAppEvents.firstOrNull { it.id == eid } }
+    }
+    LaunchedEffect(activeCallMatchedEvent?.liveSessionActive, activeLiveCall?.isHost, liveCallUiState) {
+        val current = activeLiveCall ?: return@LaunchedEffect
+        if (!current.isHost && activeCallMatchedEvent != null && !activeCallMatchedEvent.liveSessionActive) {
+            if (liveCallUiState is LiveCallUiState.Connected || liveCallUiState is LiveCallUiState.Connecting) {
+                liveCallViewModel.leaveCall()
             }
         }
-        LiveCallScreen(
-            session = callSession,
-            viewModel = liveCallViewModel,
-            activeEvent = matchedEvent,
-            scheduleOwnerDocId = matchedSchedOwner,
-            pollsViewModel = pollsViewModel,
-            initialMicOn = activeCallInitialMicOn,
-            initialCamOn = activeCallInitialCamOn,
-            isInPipMode = isInPipMode,
-            onEnterPip = onEnterPip,
-            onAdmitWaitingUser = { evt, targetUid -> eventsViewModel.admitWaitingUser(evt, targetUid) },
-            onAdmitAllWaiting = { evt -> eventsViewModel.admitAllWaitingUsers(evt) },
-            onRejectWaitingUser = { evt, targetUid -> eventsViewModel.rejectWaitingUser(evt, targetUid) },
-            onExitCall = { activeLiveCall = null }
-        )
-        return
+    }
+
+    // Full-screen Live Event Audio/Video + Screen Sharing Call Screen (and System PiP stage when outside app)
+    activeLiveCall?.let { callSession ->
+        if (!isCallMinimizedInApp || isInPipMode) {
+            val matchedSchedOwner = remember(allScheduleEvents, callSession.scheduleEventId) {
+                callSession.scheduleEventId?.let { sid ->
+                    allScheduleEvents.firstOrNull { it.id == sid }?.ownerDocId
+                }
+            }
+            LiveCallScreen(
+                session = callSession,
+                viewModel = liveCallViewModel,
+                activeEvent = activeCallMatchedEvent,
+                scheduleOwnerDocId = matchedSchedOwner,
+                pollsViewModel = pollsViewModel,
+                initialMicOn = activeCallInitialMicOn,
+                initialCamOn = activeCallInitialCamOn,
+                isInPipMode = isInPipMode,
+                onEnterPip = onEnterPip,
+                onPipSourceRectChanged = onPipSourceRectChanged,
+                onSuppressNextAutoPip = onSuppressNextAutoPip,
+                onMinimizeToInAppPip = { isCallMinimizedInApp = true },
+                onAdmitWaitingUser = { evt, targetUid -> eventsViewModel.admitWaitingUser(evt, targetUid) },
+                onAdmitAllWaiting = { evt -> eventsViewModel.admitAllWaitingUsers(evt) },
+                onRejectWaitingUser = { evt, targetUid -> eventsViewModel.rejectWaitingUser(evt, targetUid) },
+                directoryUsers = directoryUsers,
+                allCourses = allCourses,
+                organizations = organizations,
+                enrollmentRequests = allEnrollmentRequests,
+                orgMembers = allOrgMembers,
+                onExitCall = {
+                    activeLiveCall = null
+                    isCallMinimizedInApp = false
+                }
+            )
+            return
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -490,12 +739,90 @@ fun MainScreen(
             "notifications" -> {
                 NotificationsScreen(
                     viewModel = profileAlertsViewModel,
-                    onNavigateBack = { currentSubScreen = null }
+                    userProfile = userProfile,
+                    onNavigateBack = { currentSubScreen = null },
+                    onNavigateLink = { linkUrl, courseId ->
+                        val url = linkUrl?.trim().orEmpty()
+                        val cleanPath = url.substringBefore("?").substringBefore("#").lowercase()
+                        when {
+                            cleanPath.startsWith("/events") || cleanPath.startsWith("/event") -> {
+                                val evtId = url.substringBefore("?").substringBefore("#")
+                                    .split("/").getOrNull(2)?.takeIf { it.isNotBlank() }
+                                currentSubScreen = null
+                                pendingOpenEventId = evtId
+                                selectedTab = 2
+                            }
+                            cleanPath.startsWith("/polls") || cleanPath.startsWith("/poll") -> {
+                                val pId = url.substringBefore("?").substringBefore("#")
+                                    .split("/").getOrNull(2)?.takeIf { it.isNotBlank() }
+                                pendingOpenPollId = pId
+                                currentSubScreen = "polls"
+                            }
+                            cleanPath.startsWith("/blog") || cleanPath.startsWith("/journal") -> {
+                                val postId = url.substringBefore("?").substringBefore("#")
+                                    .split("/").getOrNull(2)?.takeIf { it.isNotBlank() }
+                                currentSubScreen = null
+                                pendingOpenPostId = postId
+                                selectedTab = 3
+                            }
+                            cleanPath.startsWith("/attendance") -> {
+                                currentSubScreen = "attendance"
+                            }
+                            cleanPath.startsWith("/profile") -> {
+                                currentSubScreen = "profile"
+                            }
+                            cleanPath.startsWith("/accessibility") -> {
+                                currentSubScreen = "accessibility"
+                            }
+                            cleanPath.startsWith("/course/") || !courseId.isNullOrBlank() -> {
+                                val resolvedCid = courseId?.ifBlank { null }
+                                    ?: url.substringBefore("?").substringBefore("#")
+                                        .split("/").getOrNull(2)?.takeIf { it.isNotBlank() }
+                                val tabParam = url.substringAfter("tab=", "").substringBefore("&").lowercase()
+                                val matchedCourse = resolvedCid?.let { cid -> allCourses.firstOrNull { it.id == cid } }
+                                currentSubScreen = null
+                                if (matchedCourse != null) {
+                                    val targetTab = when (tabParam) {
+                                        "schedule", "timetable" -> "Timetable"
+                                        "attendance", "rollcall" -> "Roll Call"
+                                        "assessments", "grades" -> "Assessments"
+                                        "materials" -> "Materials"
+                                        else -> null
+                                    }
+                                    if (targetTab != null) {
+                                        coursesViewModel.selectCourse(matchedCourse, targetTab)
+                                    } else {
+                                        coursesViewModel.selectCourse(matchedCourse)
+                                    }
+                                } else if (!resolvedCid.isNullOrBlank()) {
+                                    pendingOpenCourseId = resolvedCid
+                                }
+                                selectedTab = 1
+                            }
+                            cleanPath.startsWith("/dashboard") -> {
+                                currentSubScreen = null
+                                selectedTab = 0
+                            }
+                            url.startsWith("http://") || url.startsWith("https://") -> {
+                                WebPortalLauncher.openUrlInBrowser(context, url)
+                            }
+                            url.startsWith("/") -> {
+                                WebPortalLauncher.openRelativePathInBrowser(context, url)
+                            }
+                            else -> {
+                                currentSubScreen = null
+                                selectedTab = 0
+                            }
+                        }
+                    }
                 )
             }
             "accessibility" -> {
                 AccessibilityMenuScreen(
                     userProfile = userProfile,
+                    preferences = preferences,
+                    preferencesStore = preferencesStore,
+                    profileAlertsViewModel = profileAlertsViewModel,
                     onNavigateBack = { currentSubScreen = null }
                 )
             }
@@ -512,6 +839,7 @@ fun MainScreen(
                     coursesViewModel = coursesViewModel,
                     userProfile = userProfile,
                     organizations = organizations,
+                    orgMembers = allOrgMembers,
                     onNavigateBack = { currentSubScreen = null },
                     onCourseCreated = {
                         currentSubScreen = null
@@ -785,16 +1113,25 @@ fun MainScreen(
                                                 WebPortalLauncher.openLiveClassInBrowser(context, course.id, existing?.id)
                                             },
                                             onJoinLiveCall = { session ->
-                                                if (!session.eventId.isNullOrBlank()) {
+                                                if (activeLiveCall?.roomName == session.roomName) {
+                                                    isCallMinimizedInApp = false
+                                                } else if (!session.eventId.isNullOrBlank()) {
                                                     pendingGreenRoomCall = session
                                                 } else if (!session.courseId.isNullOrBlank()) {
                                                     WebPortalLauncher.openLiveClassInBrowser(context, session.courseId, session.scheduleEventId)
                                                 }
-                                            }
+                                            },
+                                            onAddCourse = { currentSubScreen = "add_course" }
                                         )
                                         2 -> EventsScreen(
                                             viewModel = eventsViewModel,
-                                            onJoinLiveCall = { session -> pendingGreenRoomCall = session },
+                                            onJoinLiveCall = { session ->
+                                                if (activeLiveCall?.roomName == session.roomName) {
+                                                    isCallMinimizedInApp = false
+                                                } else {
+                                                    pendingGreenRoomCall = session
+                                                }
+                                            },
                                             onNavigateBack = { selectedTab = 0 },
                                             isEmbeddedTab = true,
                                             initialSelectedEventId = pendingOpenEventId,
@@ -1062,10 +1399,10 @@ fun MainScreen(
                                 )
                             }
 
-                            // All roles: Launch Box (Native)
+                            // All roles: Lunch Box (Native with AdMob Rewarded Ads)
                             NavigationMenuItem(
-                                icon = Icons.Default.RocketLaunch,
-                                label = "Launch Box",
+                                icon = Icons.Default.LunchDining,
+                                label = "Lunch Box",
                                 testTag = "drawer_launch_box_item",
                                 onClick = {
                                     showHamburgerDrawer = false
@@ -1176,39 +1513,29 @@ fun MainScreen(
             }
         }
 
-        // Full-screen Native Phone-Call Style Incoming Call Modal
+        // Full-screen Native Phone-Call Style Incoming Call Modal (only when actively visible and not already shown in IncomingCallActivity)
         IncomingLiveCallModal(
-            incomingCall = incomingCall,
-            onAccept = { call ->
-                dismissedCallKeys = dismissedCallKeys + call.callKey
-                if (call.isEventCall && !call.eventId.isNullOrBlank()) {
-                    val resolvedName = userProfile?.name?.trim()?.ifBlank { null }
-                        ?: userProfile?.displayName?.trim()?.ifBlank { null }
-                        ?: userProfile?.email?.substringBefore("@")?.trim()?.ifBlank { null }
-                        ?: "Backpack User"
-                    activeLiveCall = LiveCallSession(
-                        roomName = call.roomName,
-                        title = call.title,
-                        subtitle = call.orgName.orEmpty(),
-                        isHost = false,
-                        courseId = call.courseId,
-                        eventId = call.eventId,
-                        scheduleEventId = call.scheduleEventId,
-                        participantName = resolvedName,
-                        userId = uid,
-                        userRole = role.technicalRole
-                    )
-                } else {
-                    // Live Class is hosted on the Backpack Web App — redirect directly
-                    WebPortalLauncher.openLiveClassInBrowser(
-                        context = context,
-                        courseId = call.courseId.orEmpty(),
-                        scheduleEventId = call.scheduleEventId
-                    )
-                }
-            },
+            incomingCall = if (!isIncomingCallActivityOpen && isMainActivityResumed) incomingCall else null,
+            onAccept = { call -> handleAcceptIncomingCall(call) },
             onDismiss = { call ->
                 dismissedCallKeys = dismissedCallKeys + call.callKey
+                com.example.util.IncomingCallNotificationManager.markCallDismissed(call.callKey)
+                val directCallInId = call.callInId
+                if (!directCallInId.isNullOrBlank()) {
+                    com.example.util.IncomingCallNotificationManager.markCallDismissed(directCallInId)
+                    incomingDirectCallIns = incomingDirectCallIns.filterNot { it.id == directCallInId }
+                    callInScope.launch {
+                        com.example.data.repository.LiveCallInClient.respondToLiveCallIn(
+                            callInId = directCallInId,
+                            roomName = call.roomName,
+                            status = "declined",
+                            courseId = call.courseId,
+                            eventId = call.eventId,
+                            senderId = uid
+                        )
+                    }
+                }
+                com.example.util.IncomingCallNotificationManager.cancelIncomingCall(context, call.callKey)
             }
         )
 
@@ -1311,6 +1638,7 @@ fun MainScreen(
                     activeCallInitialMicOn = micOn
                     activeCallInitialCamOn = camOn
                     pendingGreenRoomCall = null
+                    isCallMinimizedInApp = false
                     activeLiveCall = updatedSession
                 },
                 onDismiss = { pendingGreenRoomCall = null }
@@ -1338,6 +1666,78 @@ fun MainScreen(
                     )
                 },
                 onDismiss = { showPreferencesSheet = false }
+            )
+        }
+
+        // Automatic 30-min & Starting-Now Event + Course Timetable Reminder Watcher (Web EventReminderWatcher.tsx parity)
+        EventReminderWatcherEffect(
+            userProfile = userProfile,
+            visibleAppEvents = visibleAppEvents,
+            allScheduleEvents = allScheduleEvents,
+            allCourses = allCourses,
+            organizations = organizations,
+            orgMembers = allOrgMembers,
+            enrollmentRequests = allEnrollmentRequests,
+            onCreateReminderNotification = { title, message, courseId, linkUrl ->
+                profileAlertsViewModel.addReminderNotification(
+                    title = title,
+                    message = message,
+                    type = "info",
+                    courseId = courseId,
+                    linkUrl = linkUrl
+                )
+            }
+        )
+
+        // Floating Waiting-Room Admission Popup (exact Web `WaitingRoomAcceptedPrompt.tsx` parity)
+        if (incomingCall == null && !isInPipMode) {
+            WaitingRoomAcceptedPrompt(
+                userProfile = userProfile,
+                visibleAppEvents = visibleAppEvents,
+                allCourses = allCourses,
+                allScheduleEvents = allScheduleEvents,
+                organizations = organizations,
+                activeLiveCall = activeLiveCall,
+                onJoinEventCall = { alert, matchedEvt ->
+                    val resolvedName = userProfile?.name?.trim()?.ifBlank { null }
+                        ?: userProfile?.displayName?.trim()?.ifBlank { null }
+                        ?: userProfile?.email?.substringBefore("@")?.trim()?.ifBlank { null }
+                        ?: "Backpack User"
+                    if (matchedEvt != null) {
+                        eventsViewModel.markAttending(matchedEvt)
+                    }
+                    isCallMinimizedInApp = false
+                    activeLiveCall = LiveCallSession(
+                        roomName = alert.room,
+                        title = alert.title,
+                        subtitle = matchedEvt?.orgName.orEmpty(),
+                        isHost = false,
+                        courseId = alert.courseId ?: matchedEvt?.courseId,
+                        eventId = alert.eventId ?: matchedEvt?.id,
+                        participantName = resolvedName,
+                        userId = uid,
+                        userRole = role.technicalRole
+                    )
+                },
+                onJoinClassCall = { alert ->
+                    WebPortalLauncher.openLiveClassInBrowser(
+                        context = context,
+                        courseId = alert.courseId.orEmpty(),
+                        scheduleEventId = null
+                    )
+                }
+            )
+        }
+
+        // Draggable Floating In-App PiP Mini-Call Window when browsing Backpack during an active live call
+        val minimizedCall = activeLiveCall
+        if (minimizedCall != null && isCallMinimizedInApp && !isInPipMode) {
+            LiveCallInAppPipOverlay(
+                session = minimizedCall,
+                viewModel = liveCallViewModel,
+                onExpand = { isCallMinimizedInApp = false },
+                onLeaveCall = { liveCallViewModel.leaveCall() },
+                onPipSourceRectChanged = onPipSourceRectChanged
             )
         }
     }

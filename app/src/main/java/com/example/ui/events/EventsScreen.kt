@@ -119,7 +119,8 @@ fun EventsScreen(
             onLeaveQueue = { viewModel.leaveWaitingRoomOrAttendance(selectedEvent) },
             onAdmitWaitingUser = { targetId -> viewModel.admitWaitingUser(selectedEvent, targetId) },
             onAdmitAllWaiting = { viewModel.admitAllWaitingUsers(selectedEvent) },
-            onRejectWaitingUser = { targetId -> viewModel.rejectWaitingUser(selectedEvent, targetId) }
+            onRejectWaitingUser = { targetId -> viewModel.rejectWaitingUser(selectedEvent, targetId) },
+            isEmbeddedTab = isEmbeddedTab
         )
 
         editingEvent?.let { toEdit ->
@@ -343,6 +344,7 @@ fun EventsScreen(
                             event = event,
                             availability = availability,
                             regWindow = regWindow,
+                            isHost = isHost,
                             isRegistered = isReg,
                             canQuickJoin = event.isApproved &&
                                 availability.canJoinOrStart &&
@@ -356,6 +358,11 @@ fun EventsScreen(
                                 }
                             },
                             onQuickRegister = { viewModel.toggleRegistration(event) }
+                        )
+                    }
+                    item(key = "events_sponsored_banner_ad") {
+                        com.example.core.ads.BackpackBannerAd(
+                            modifier = Modifier.padding(top = 6.dp, bottom = 8.dp)
                         )
                     }
                 }
@@ -407,6 +414,7 @@ private fun AppEventCard(
     event: AppEvent,
     availability: EventAvailability,
     regWindow: EventRegistrationWindow,
+    isHost: Boolean,
     isRegistered: Boolean,
     canQuickJoin: Boolean,
     onClick: () -> Unit,
@@ -538,18 +546,43 @@ private fun AppEventCard(
                             colors = ButtonDefaults.buttonColors(containerColor = BackpackStatusGreen),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.heightIn(min = 40.dp)
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(5.dp))
-                            Text("Join Live", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(if (isHost) "Host Live" else "Join Live", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else if (isHost) {
+                        Surface(
+                            color = BackpackPrimaryBlue.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("event_card_host_badge_${event.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WorkspacePremium,
+                                    contentDescription = null,
+                                    tint = BackpackPrimaryBlue,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Host",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BackpackPrimaryBlue
+                                )
+                            }
                         }
                     } else if (event.isApproved && regWindow.supported && (regWindow.isOpen || isRegistered)) {
                         OutlinedButton(
                             onClick = onQuickRegister,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.heightIn(min = 40.dp)
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Text(
                                 text = if (isRegistered) "Registered" else "Register",

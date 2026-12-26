@@ -8,6 +8,8 @@ import com.example.data.model.EnrollmentRequest
 import com.example.data.model.NotificationItem
 import com.example.data.model.OrgMember
 import com.example.data.model.Organization
+import com.example.data.model.ScheduleEvent
+import com.example.data.model.SpecialNeedsAccommodations
 import com.example.data.repository.BackpackRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +35,9 @@ class ProfileAlertsViewModel(application: Application) : AndroidViewModel(applic
     private val _enrollmentRequests = MutableStateFlow<List<EnrollmentRequest>>(emptyList())
     val enrollmentRequests: StateFlow<List<EnrollmentRequest>> = _enrollmentRequests
 
+    private val _scheduleEvents = MutableStateFlow<List<ScheduleEvent>>(emptyList())
+    val scheduleEvents: StateFlow<List<ScheduleEvent>> = _scheduleEvents
+
     private val _selectedFilter = MutableStateFlow("All")
     val selectedFilter: StateFlow<String> = _selectedFilter
 
@@ -43,6 +48,12 @@ class ProfileAlertsViewModel(application: Application) : AndroidViewModel(applic
 
     private val _profileSaveMessage = MutableStateFlow<String?>(null)
     val profileSaveMessage: StateFlow<String?> = _profileSaveMessage
+
+    private val _isSavingAccommodations = MutableStateFlow(false)
+    val isSavingAccommodations: StateFlow<Boolean> = _isSavingAccommodations
+
+    private val _accommodationsSaveMessage = MutableStateFlow<String?>(null)
+    val accommodationsSaveMessage: StateFlow<String?> = _accommodationsSaveMessage
 
     init {
         loadNotifications()
@@ -85,6 +96,7 @@ class ProfileAlertsViewModel(application: Application) : AndroidViewModel(applic
                 _courses.value = snap.courses
                 _orgMembers.value = snap.orgMembers
                 _enrollmentRequests.value = snap.enrollmentRequests
+                _scheduleEvents.value = snap.scheduleEvents
             }
         }
     }
@@ -95,6 +107,10 @@ class ProfileAlertsViewModel(application: Application) : AndroidViewModel(applic
 
     fun clearProfileSaveMessage() {
         _profileSaveMessage.value = null
+    }
+
+    fun clearAccommodationsSaveMessage() {
+        _accommodationsSaveMessage.value = null
     }
 
     fun saveUserProfile(
@@ -135,21 +151,76 @@ class ProfileAlertsViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun markAsRead(notification: NotificationItem) {
+    fun saveUserAccommodations(
+        accommodations: SpecialNeedsAccommodations,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_isSavingAccommodations.value) return
         viewModelScope.launch {
-            repository.markNotificationAsRead(notification.id)
+            _isSavingAccommodations.value = true
+            val res = repository.updateUserAccommodations(accommodations)
+            _isSavingAccommodations.value = false
+            res.onSuccess { msg ->
+                _accommodationsSaveMessage.value = msg
+                onSuccess()
+            }.onFailure { err ->
+                _accommodationsSaveMessage.value = err.message ?: "Failed to save accommodations."
+            }
+        }
+    }
+
+    fun markAsRead(notification: NotificationItem) {
+        if (notification.id.startsWith("invite_notif_")) return
+        viewModelScope.launch {
             _notifications.value = _notifications.value.map {
                 if (it.id == notification.id) it.copy(read = true) else it
             }
             unreadCount.value = _notifications.value.count { !it.read }
+            repository.markNotificationAsRead(notification.id)
         }
     }
 
     fun markAllAsRead() {
         viewModelScope.launch {
-            _notifications.value.forEach {
-                if (!it.read) markAsRead(it)
-            }
+            _notifications.value = _notifications.value.map { it.copy(read = true) }
+            unreadCount.value = 0
+            repository.markAllNotificationsAsRead()
+        }
+    }
+
+    fun deleteNotification(notificationId: String) {
+        if (notificationId.startsWith("invite_notif_")) return
+        viewModelScope.launch {
+            _notifications.value = _notifications.value.filterNot { it.id == notificationId }
+            unreadCount.value = _notifications.value.count { !it.read }
+            repository.deleteNotification(notificationId)
+        }
+    }
+
+    fun clearAllNotifications() {
+        viewModelScope.launch {
+            _notifications.value = emptyList()
+            unreadCount.value = 0
+            repository.clearAllNotifications()
+            com.example.util.NotificationHelper.clearAllNotifications(getApplication())
+        }
+    }
+
+    fun addReminderNotification(
+        title: String,
+        message: String,
+        type: String = "info",
+        courseId: String? = null,
+        linkUrl: String? = null
+    ) {
+        viewModelScope.launch {
+            repository.addSelfNotification(
+                title = title,
+                message = message,
+                type = type,
+                courseId = courseId,
+                linkUrl = linkUrl
+            )
         }
     }
 
@@ -157,6 +228,7 @@ class ProfileAlertsViewModel(application: Application) : AndroidViewModel(applic
         super.onCleared()
         _notifications.value = emptyList()
         _organizations.value = emptyList()
+        _scheduleEvents.value = emptyList()
         _selectedFilter.value = "All"
         unreadCount.value = 0
     }

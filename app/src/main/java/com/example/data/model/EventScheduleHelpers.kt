@@ -632,6 +632,42 @@ object EventScheduleHelpers {
         return addMinutesToTime(event.time, event.durationMins.coerceAtLeast(5))
     }
 
+    fun splitDurationHoursMinutes(totalMinutes: Int?): Pair<Int, Int> {
+        val safe = (totalMinutes ?: 0).coerceAtLeast(0)
+        return (safe / 60) to (safe % 60)
+    }
+
+    fun formatDurationHoursMinutes(totalMinutes: Int?): String {
+        val (hours, minutes) = splitDurationHoursMinutes(totalMinutes)
+        return when {
+            hours == 0 && minutes == 0 -> ""
+            hours > 0 && minutes > 0 -> "${hours}h ${minutes}m"
+            hours > 0 -> "${hours}h"
+            else -> "${minutes}m"
+        }
+    }
+
+    fun computeEndTime24FromDuration(startTimeStr: String?, durationMinutes: Int?): Pair<String, Int>? {
+        val parsedStart = parseTimeToHoursMinutes(startTimeStr) ?: return null
+        val safeDuration = (durationMinutes ?: 0).coerceAtLeast(0)
+        if (safeDuration <= 0) return null
+        val totalMins = parsedStart.first * 60 + parsedStart.second + safeDuration
+        val dayOffset = totalMins / (24 * 60)
+        val rem = totalMins % (24 * 60)
+        val hh = (rem / 60).toString().padStart(2, '0')
+        val mm = (rem % 60).toString().padStart(2, '0')
+        return "$hh:$mm" to dayOffset
+    }
+
+    fun resolveEventDurationMinutes(event: AppEvent): Int? {
+        val explicit = event.durationMinutes
+        if (explicit != null && explicit > 0) return explicit
+        val start = event.startTime?.ifBlank { null } ?: event.time.ifBlank { null } ?: return null
+        val end = event.endTime?.ifBlank { null } ?: return null
+        val diff = computeMinutesBetween(start, end)
+        return diff.takeIf { it > 0 }
+    }
+
     fun formatScheduleDuration(durationMins: Int): String {
         val mins = durationMins.coerceAtLeast(1)
         val h = mins / 60

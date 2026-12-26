@@ -102,6 +102,11 @@ fun EventEditorDialog(
                         Button(
                             onClick = {
                                 val selectedCourse = courses.firstOrNull { it.id == selectedCourseId }
+                                val computedDurationMins = if (scheduleType != "continuous_anytime" && startTime.isNotBlank() && endTime.isNotBlank()) {
+                                    EventScheduleHelpers.computeMinutesBetween(startTime.trim(), endTime.trim()).takeIf { it > 0 }
+                                } else {
+                                    initialEvent?.durationMinutes
+                                }
                                 val draft = (initialEvent ?: AppEvent()).copy(
                                     title = title.trim(),
                                     subject = subject.trim().ifBlank { title.trim() },
@@ -116,6 +121,7 @@ fun EventEditorDialog(
                                     time = if (scheduleType == "continuous_anytime") "" else startTime.trim().ifBlank { "14:00" },
                                     startTime = if (scheduleType == "continuous_anytime") null else startTime.trim().ifBlank { "14:00" },
                                     endTime = if (scheduleType == "continuous_anytime") null else endTime.trim().ifBlank { null },
+                                    durationMinutes = if (scheduleType == "continuous_anytime") null else computedDurationMins,
                                     location = location.trim().ifBlank { "Online Live Room" },
                                     bannerUrl = bannerUrl,
                                     orgId = initialEvent?.orgId ?: defaultOrg?.id ?: userProfile?.orgId ?: userProfile?.userId,
@@ -396,6 +402,17 @@ fun EventEditorDialog(
                                 label = { Text("End (HH:mm)") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
+                            )
+                        }
+                        val previewDuration = remember(startTime, endTime) {
+                            val mins = EventScheduleHelpers.computeMinutesBetween(startTime.trim(), endTime.trim())
+                            EventScheduleHelpers.formatDurationHoursMinutes(mins.takeIf { it > 0 })
+                        }
+                        if (previewDuration.isNotBlank()) {
+                            Text(
+                                text = "Estimated session duration: $previewDuration",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }

@@ -56,7 +56,8 @@ fun MyCoursesListView(
     isSubmitting: Boolean,
     evaluateAccess: (CourseItem) -> CourseAccessEvaluation,
     onToggleAdmission: (CourseItem) -> Unit,
-    onOpenCourse: (CourseItem) -> Unit
+    onOpenCourse: (CourseItem) -> Unit,
+    onAddCourse: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -201,17 +202,37 @@ fun MyCoursesListView(
                         text = "My Courses",
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold)
                     )
-                    Surface(
-                        color = BackpackPrimaryBlue.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(10.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "${associatedCourses.size} ${if (associatedCourses.size == 1) "Course" else "Courses"}",
-                            color = BackpackPrimaryBlue,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                        Surface(
+                            color = BackpackPrimaryBlue.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "${associatedCourses.size} ${if (associatedCourses.size == 1) "Course" else "Courses"}",
+                                color = BackpackPrimaryBlue,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (roleCategory == "managing" || roleCategory == "instructor") {
+                            Button(
+                                onClick = onAddCourse,
+                                colors = ButtonDefaults.buttonColors(containerColor = BackpackPrimaryBlue),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("my_courses_add_course_btn")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add Course", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
                 Text(

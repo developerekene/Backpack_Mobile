@@ -35,6 +35,16 @@ data class CallCaptionEntry(
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
+data class BreakoutManagerUi(
+    val participantKey: String,
+    val identity: String,
+    val userId: String? = null,
+    val email: String? = null,
+    val displayName: String,
+    val persistence: String = "persistent", // "persistent" | "single_round"
+    val assignedRound: Int = 0
+)
+
 data class BreakoutRoomUi(
     val id: String,
     val index: Int,
@@ -56,14 +66,23 @@ data class BreakoutSessionUi(
     val mainRoom: String,
     val status: String = "idle", // "idle" | "active" | "closing"
     val roundNumber: Int = 0,
-    val mode: String = "auto_shuffle",
+    val mode: String = "auto_shuffle", // "auto_shuffle" | "manual" | "self_select" | "pre_assigned"
+    val autoMove: Boolean = true,
+    val durationMinutes: Int? = null,
     val rooms: List<BreakoutRoomUi> = emptyList(),
+    val assignments: Map<String, String> = emptyMap(),
+    val lockedAssignments: Map<String, String> = emptyMap(),
+    val visitedRoomIdsForMe: Set<String> = emptySet(),
+    val managers: List<BreakoutManagerUi> = emptyList(),
     val assignedRoomIdForMe: String? = null,
     val roundEndsAt: Long? = null,
     val closingEndsAt: Long? = null
 ) {
     val isActive: Boolean
         get() = (status == "active" || status == "closing") && rooms.isNotEmpty()
+
+    val isClosing: Boolean
+        get() = status == "closing"
 }
 
 data class CallParticipantUi(

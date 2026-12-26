@@ -720,24 +720,22 @@ class CoursesViewModel(application: Application) : AndroidViewModel(application)
     }
     fun clearFeedback() { _actionFeedback.value = null }
 
+    fun uploadCourseMedia(uri: Uri, onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            val res = FileUploadUtil.uploadUri(getApplication(), uri)
+            _isSubmitting.value = false
+            res.onSuccess { uploaded ->
+                onResult(uploaded.url)
+            }.onFailure { err ->
+                _actionFeedback.value = err.message ?: "Could not upload file."
+                onResult(null)
+            }
+        }
+    }
+
     fun createCourse(
-        targetOrgUid: String,
-        title: String,
-        subtitle: String,
-        description: String,
-        category: String,
-        pacing: String,
-        price: Double,
-        currency: String,
-        fundingModel: String,
-        durationWeeks: Int?,
-        totalHours: Int?,
-        language: String,
-        qualificationTitle: String,
-        qualificationType: String,
-        sessionName: String,
-        requirements: String,
-        coverImageUrl: String,
+        payload: CourseCreationPayload,
         onSuccess: (String) -> Unit = {}
     ) {
         val profile = _userProfile.value
@@ -754,34 +752,14 @@ class CoursesViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isSubmitting.value = true
             val res = repository.createCourse(
-                targetOrgUid = targetOrgUid.ifBlank { uid },
+                payload = payload.copy(targetOrgUid = payload.targetOrgUid.ifBlank { uid }),
                 creatorId = uid,
                 creatorName = creatorName,
-                isOrgCreator = isOrgCreator,
-                title = title,
-                subtitle = subtitle,
-                description = description,
-                category = category,
-                pacing = pacing,
-                price = price,
-                currency = currency,
-                fundingModel = fundingModel,
-                durationWeeks = durationWeeks,
-                totalHours = totalHours,
-                language = language,
-                qualificationTitle = qualificationTitle,
-                qualificationType = qualificationType,
-                sessionName = sessionName,
-                requirements = requirements,
-                coverImageUrl = coverImageUrl
+                isOrgCreator = isOrgCreator
             )
             _isSubmitting.value = false
             res.onSuccess { courseId ->
-                _actionFeedback.value = if (isOrgCreator) {
-                    "Course published successfully!"
-                } else {
-                    "Course submitted for organization approval."
-                }
+                _actionFeedback.value = "Course submitted for review! It will be published once approved."
                 onSuccess(courseId)
             }.onFailure { err ->
                 _actionFeedback.value = err.message ?: "Could not create course."

@@ -13,23 +13,42 @@ object WebPortalLauncher {
 
     private const val WEB_BASE_URL = "https://backpack-edu.com"
 
-    fun buildLiveClassUrl(courseId: String, scheduleEventId: String? = null): String {
+    fun buildLiveClassUrl(
+        courseId: String,
+        scheduleEventId: String? = null,
+        callInId: String? = null
+    ): String {
         val cleanCourse = courseId.trim()
         if (cleanCourse.isBlank()) return WEB_BASE_URL
         val encodedCourse = Uri.encode(cleanCourse)
-        return if (!scheduleEventId.isNullOrBlank()) {
-            "$WEB_BASE_URL/course/$encodedCourse?live=true&eventId=${Uri.encode(scheduleEventId.trim())}"
-        } else {
-            "$WEB_BASE_URL/course/$encodedCourse?live=true"
+        val params = mutableListOf("live=true")
+        if (!scheduleEventId.isNullOrBlank()) {
+            params.add("eventId=${Uri.encode(scheduleEventId.trim())}")
         }
+        if (!callInId.isNullOrBlank()) {
+            params.add("callInId=${Uri.encode(callInId.trim())}")
+        }
+        return "$WEB_BASE_URL/course/$encodedCourse?${params.joinToString("&")}"
     }
 
     fun openLiveClassInBrowser(
         context: Context,
         courseId: String,
-        scheduleEventId: String? = null
+        scheduleEventId: String? = null,
+        callInId: String? = null
     ) {
-        openUrlInBrowser(context, buildLiveClassUrl(courseId, scheduleEventId))
+        openUrlInBrowser(context, buildLiveClassUrl(courseId, scheduleEventId, callInId))
+    }
+
+    fun openRelativePathInBrowser(context: Context, relativePath: String) {
+        val clean = relativePath.trim()
+        val fullUrl = when {
+            clean.startsWith("https://") || clean.startsWith("http://") -> clean
+            clean.startsWith("/") -> "$WEB_BASE_URL$clean"
+            clean.isNotBlank() -> "$WEB_BASE_URL/$clean"
+            else -> WEB_BASE_URL
+        }
+        openUrlInBrowser(context, fullUrl)
     }
 
     fun openUrlInBrowser(context: Context, url: String) {

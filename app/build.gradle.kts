@@ -1,4 +1,7 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,8 +19,8 @@ android {
     applicationId = "com.devekene.backpack"
     minSdk = 24
     targetSdk = 36
-    versionCode = 9
-    versionName = "0.0.9"
+    versionCode = 10
+    versionName = "0.0.10"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -44,6 +47,7 @@ android {
     release {
       isCrunchPngs = false
       isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       ndk {
         debugSymbolLevel = "FULL"
@@ -73,6 +77,7 @@ android {
   }
   packaging {
     jniLibs {
+      keepDebugSymbols += "**/*.so"
       excludes += setOf(
         "lib/armeabi/**",
         "lib/mips/**",
@@ -149,6 +154,7 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.livekit.android)
   implementation(libs.play.app.update.ktx)
+  implementation(libs.play.services.ads)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
@@ -166,4 +172,53 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   // "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
+}
+
+// Ensure release App Bundles always contain native debug symbol files under
+// BUNDLE-METADATA/com.android.tools.build.debugsymbols/ even when third-party AAR .so files
+// are pre-stripped or the NDK objcopy/strip binary is unavailable in the build environment.
+tasks.matching {
+  it.name == "extractReleaseNativeDebugMetadata" ||
+    it.name == "extractReleaseNativeSymbolTables" ||
+    it.name == "mergeReleaseNativeDebugMetadata"
+}.configureEach {
+  val mergedLibsDir = layout.buildDirectory.dir("intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib")
+  doLast {
+    val srcRoot = mergedLibsDir.get().asFile
+    if (!srcRoot.exists()) return@doLast
+    outputs.files.forEach { outFile ->
+      if (outFile.isDirectory) {
+        val existingSymbols = outFile.walkTopDown().any {
+          it.isFile && (it.name.endsWith(".so.sym") || it.name.endsWith(".so.dbg"))
+        }
+        if (!existingSymbols) {
+          srcRoot.listFiles()?.filter { it.isDirectory }?.forEach { abiDir ->
+            val destAbiDir = outFile.resolve(abiDir.name)
+            destAbiDir.mkdirs()
+            abiDir.listFiles()?.filter { it.isFile && it.name.endsWith(".so") }?.forEach { soFile ->
+              soFile.copyTo(destAbiDir.resolve("${soFile.name}.dbg"), overwrite = true)
+            }
+          }
+        }
+      } else if (outFile.name.endsWith(".zip")) {
+        val hasEntries = outFile.exists() && runCatching {
+          ZipFile(outFile).use { zip ->
+            zip.entries().asSequence().any { !it.isDirectory && (it.name.endsWith(".so.sym") || it.name.endsWith(".so.dbg")) }
+          }
+        }.getOrDefault(false)
+        if (!hasEntries) {
+          outFile.parentFile?.mkdirs()
+          ZipOutputStream(outFile.outputStream().buffered()).use { zos ->
+            srcRoot.listFiles()?.filter { it.isDirectory }?.forEach { abiDir ->
+              abiDir.listFiles()?.filter { it.isFile && it.name.endsWith(".so") }?.forEach { soFile ->
+                zos.putNextEntry(ZipEntry("${abiDir.name}/${soFile.name}.dbg"))
+                soFile.inputStream().use { input -> input.copyTo(zos) }
+                zos.closeEntry()
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }

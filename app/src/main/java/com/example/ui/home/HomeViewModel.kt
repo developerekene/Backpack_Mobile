@@ -61,6 +61,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _orgMembers = MutableStateFlow<List<OrgMember>>(emptyList())
     val orgMembers: StateFlow<List<OrgMember>> = _orgMembers
 
+    private val _allOrgMembers = MutableStateFlow<List<OrgMember>>(emptyList())
+    val allOrgMembers: StateFlow<List<OrgMember>> = _allOrgMembers
+
+    private val _directoryUsers = MutableStateFlow<List<com.example.data.repository.DirectoryUser>>(emptyList())
+    val directoryUsers: StateFlow<List<com.example.data.repository.DirectoryUser>> = _directoryUsers
+
     private val _userProgressList = MutableStateFlow<List<UserProgress>>(emptyList())
     val userProgressList: StateFlow<List<UserProgress>> = _userProgressList
 
@@ -115,6 +121,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         _organizations.value = snap.organizations
         _allScheduleEvents.value = snap.scheduleEvents
         _appEvents.value = snap.appEvents
+        _allOrgMembers.value = snap.orgMembers
+        _directoryUsers.value = snap.directoryUsers
 
         val myOrg = BackpackSnapshotParser.resolveOrganizationForUser(snap, uid)
         val roleCourses = BackpackSnapshotParser.filterCoursesForRole(snap, profile, uid)

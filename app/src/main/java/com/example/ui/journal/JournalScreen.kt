@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalView
+import com.example.core.ads.BackpackNativeAdCard
 import com.example.core.offline.OfflineArticleItem
 import com.example.core.offline.OfflineReadingCache
 import com.example.core.preferences.AppPreferencesStore
@@ -127,7 +128,8 @@ fun JournalScreen(
             onToggleLike = { viewModel.toggleLike(selectedPost) },
             onAddComment = { text, onSent -> viewModel.addComment(selectedPost.id, text, onSent) },
             onDeleteComment = { commentId -> viewModel.deleteComment(selectedPost, commentId) },
-            onShareRecorded = { viewModel.recordShare(selectedPost.id) }
+            onShareRecorded = { viewModel.recordShare(selectedPost.id) },
+            isEmbeddedTab = isEmbeddedTab
         )
         return
     }
@@ -355,7 +357,9 @@ fun JournalScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(filteredPosts, key = { it.id }) { post ->
+                    val nativeAdSlotIndex = if (filteredPosts.size >= 2) 1 else filteredPosts.lastIndex
+                    items(filteredPosts.size, key = { idx -> filteredPosts[idx].id }) { idx ->
+                        val post = filteredPosts[idx]
                         val hasLiked = uid.isNotBlank() && uid in post.likes
                         val isSaved = post.id in appPrefs.bookmarkedJournalIds
                         JournalPostCard(
@@ -397,6 +401,10 @@ fun JournalScreen(
                                 com.example.core.sharing.CalendarAndShareHelper.shareJournalPost(context, post)
                             }
                         )
+                        if (idx == nativeAdSlotIndex) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            BackpackNativeAdCard()
+                        }
                     }
                 }
                 }

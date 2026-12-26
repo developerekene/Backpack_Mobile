@@ -47,7 +47,8 @@ fun JournalDetailScreen(
     onToggleLike: () -> Unit,
     onAddComment: (String, () -> Unit) -> Unit,
     onDeleteComment: (String) -> Unit,
-    onShareRecorded: () -> Unit
+    onShareRecorded: () -> Unit,
+    isEmbeddedTab: Boolean = true
 ) {
     val context = LocalContext.current
     val uid = userProfile?.userId.orEmpty()
@@ -62,8 +63,10 @@ fun JournalDetailScreen(
     BackHandler { onNavigateBack() }
 
     Scaffold(
+        contentWindowInsets = if (isEmbeddedTab) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
         topBar = {
             TopAppBar(
+                windowInsets = if (isEmbeddedTab) WindowInsets(0, 0, 0, 0) else TopAppBarDefaults.windowInsets,
                 title = { Text("Journal", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("journal_detail_back_btn")) {
@@ -103,7 +106,7 @@ fun JournalDetailScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (!post.coverImage.isNullOrBlank()) {
